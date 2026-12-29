@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -59,23 +60,60 @@ func classify(q Query, c Check) Check {
 	}
 	return c
 }
-func (e *Engine) list(ctx context.Context, ids []string) (map[string]Check, error) {
+func (e *Engine) list(ctx context.Context, ids []string, accept func(string, Check)) error {
 	select {
 	case e.browser <- struct{}{}:
 		defer func() { <-e.browser }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	cmd := exec.CommandContext(ctx, e.python, "scripts/quark.py")
 	b, _ := json.Marshal(ids)
 	cmd.Stdin = bytes.NewReader(b)
-	out, err := cmd.Output()
+	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("check Playwright/Chrome: %w", err)
+		return err
 	}
-	var res map[string]Check
-	err = json.Unmarshal(out, &res)
-	return res, err
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(pipe)
+	for {
+		var row struct {
+			ID    string
+			Check Check
+		}
+		err = dec.Decode(&row)
+		if err != nil {
+			break
+		}
+		accept(row.ID, row.Check)
+	}
+	if err != io.EOF {
+		_ = cmd.Process.Kill()
+	}
+	if waitErr := cmd.Wait(); waitErr != nil {
+		return fmt.Errorf("check Playwright/Chrome: %w", waitErr)
+	}
+	if err != io.EOF {
+		return err
+	}
+	return nil
+}
+
+func objectBytes(res *http.Response) int64 {
+	// For HTTP 206 the content length is the sample length, not the file size.
+	if res.StatusCode == http.StatusPartialContent {
+		_, total, ok := strings.Cut(res.Header.Get("Content-Range"), "/")
+		if ok {
+			if n, err := strconv.ParseInt(total, 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	} else if res.StatusCode == http.StatusOK && res.ContentLength > 0 {
+		return res.ContentLength
+	}
+	return 0
 }
 
 // No user-selected destination. Restrict redirects too, including cask URLs.
@@ -92,7 +130,7 @@ func (e *Engine) probe(ctx context.Context, v *Item) {
 		v.Reason = "host not on probe allowlist"
 		return
 	}
-	req.Header.Set("User-Agent", "ResourceSearchPOC/0.1 (local integration test)")
+	req.Header.Set("User-Agent", "SourceScout/0.1 (local integration test)")
 	if v.Type != "reading" {
 		req.Header.Set("Range", "bytes=0-1023")
 	}
@@ -137,17 +175,26 @@ func (e *Engine) probe(ctx context.Context, v *Item) {
 	case "pdf":
 		if bytes.HasPrefix(b, []byte("%PDF-")) {
 			v.State = "bytes"
+			if n := objectBytes(res); n > 0 {
+				v.SizeBytes = n
+			}
 			return
 		}
 	case "torrent":
 		if b[0] == 'd' && bytes.Contains(b, []byte("8:announce")) {
 			v.State = "bytes"
+			if n := objectBytes(res); n > 0 {
+				v.SizeBytes = n
+			}
 			return
 		}
 	case "installer":
 		typ := strings.ToLower(res.Header.Get("Content-Type"))
 		if (strings.Contains(typ, "octet-stream") || strings.Contains(typ, "application/x-") || strings.Contains(typ, "application/vnd.microsoft")) && !bytes.HasPrefix(bytes.TrimSpace(b), []byte("<")) {
 			v.State = "bytes"
+			if n := objectBytes(res); n > 0 {
+				v.SizeBytes = n
+			}
 			return
 		}
 	}

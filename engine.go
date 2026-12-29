@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 )
@@ -29,10 +28,11 @@ type File struct {
 	Modified string `json:"modified,omitempty"`
 }
 type Check struct {
-	State  string `json:"state"`
-	Reason string `json:"reason,omitempty"`
-	Folder string `json:"folder,omitempty"`
-	Files  []File `json:"files,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	State     string `json:"state"`
+	Reason    string `json:"reason,omitempty"`
+	Folder    string `json:"folder,omitempty"`
+	Files     []File `json:"files,omitempty"`
 }
 type Item struct {
 	URL     string   `json:"url"`
@@ -191,6 +191,9 @@ func merge(in []Item) []Item {
 }
 
 func (e *Engine) search(ctx context.Context, q Query, providers map[string]fetcher) Result {
+	return e.run(ctx, q, providers, func(string, any) {})
+}
+func (e *Engine) run(ctx context.Context, q Query, providers map[string]fetcher, emit emitEvent) Result {
 	start := time.Now()
 	r := Result{Query: q, At: start.UTC()}
 	type batch struct {
@@ -223,6 +226,10 @@ func (e *Engine) search(ctx context.Context, q Query, providers map[string]fetch
 		b := <-results
 		r.Stats = append(r.Stats, b.stat)
 		all = append(all, b.list...)
+		emit("source", struct {
+			Stat  Stat   `json:"stat"`
+			Items []Item `json:"items"`
+		}{b.stat, b.list})
 	}
 	sort.Slice(r.Stats, func(i, j int) bool { return r.Stats[i].Name < r.Stats[j].Name })
 	// Verify live discoveries before optional reference-only URLs.
@@ -241,42 +248,7 @@ func (e *Engine) search(ctx context.Context, q Query, providers map[string]fetch
 	r.Unique = len(r.Items)
 	r.DiscoveryMS = time.Since(start).Milliseconds()
 	if q.Verify {
-		var refs []string
-		var wg sync.WaitGroup
-		for i := range r.Items {
-			item := &r.Items[i]
-			if item.Type == "quark" {
-				if len(refs) < 16 {
-					refs = append(refs, strings.TrimPrefix(item.URL, quark))
-				} else {
-					item.State = "unchecked"
-					item.Reason = "limit"
-				}
-			} else if item.State == "unchecked" {
-				wg.Add(1)
-				go func() { defer wg.Done(); e.probe(ctx, item) }()
-			}
-		}
-		if len(refs) > 0 {
-			checks, err := e.list(ctx, refs)
-			for i := range r.Items {
-				v := &r.Items[i]
-				if v.Type != "quark" || v.Reason == "limit" {
-					continue
-				}
-				id := strings.TrimPrefix(v.URL, quark)
-				c, ok := checks[id]
-				if !ok {
-					c.State = "unknown"
-					c.Reason = "browser unavailable"
-					if err != nil {
-						c.Reason = err.Error()
-					}
-				}
-				v.Check = classify(q, c)
-			}
-		}
-		wg.Wait()
+		e.verify(ctx, q, r.Items, emit)
 	}
 	rank(&r)
 	r.MS = time.Since(start).Milliseconds()
@@ -343,10 +315,11 @@ func rank(r *Result) {
 }
 func (e *Engine) routes() http.Handler {
 	mux := http.NewServeMux()
+	serveUI(mux)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]any{"ok": true, "pansou_configured": e.pan != "", "reference_count": len(e.known)})
 	})
-	mux.HandleFunc("POST /search", func(w http.ResponseWriter, r *http.Request) {
+	searchHandler := func(w http.ResponseWriter, r *http.Request) {
 		// Browser-facing loopback service: accept JSON only. No CORS.
 		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 			http.Error(w, "expected application/json", 415)
@@ -373,8 +346,14 @@ func (e *Engine) routes() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 140*time.Second)
 		defer cancel()
+		if r.URL.Path == "/search/stream" {
+			e.stream(ctx, w, q, e.providers(q))
+			return
+		}
 		respond(w, e.search(ctx, q, e.providers(q)))
-	})
+	}
+	mux.HandleFunc("POST /search", searchHandler)
+	mux.HandleFunc("POST /search/stream", searchHandler)
 	return mux
 }
 func respond(w http.ResponseWriter, v any) {

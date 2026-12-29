@@ -36,7 +36,7 @@ func (e *Engine) read(ctx context.Context, u string, body any, out any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "ResourceSearchPOC/0.1 (local integration test)")
+	req.Header.Set("User-Agent", "SourceScout/0.1 (local integration test)")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -260,9 +260,16 @@ func (e *Engine) hf(ctx context.Context, q Query) ([]Item, error) {
 	}
 	var r struct {
 		ID       string
-		Siblings []struct{ Rfilename string }
+		Siblings []struct {
+			Rfilename string
+			Size      int64
+		}
 	}
-	if err := e.read(ctx, "https://huggingface.co/api/models/"+q.Q, nil, &r); err != nil {
+	endpoint := "https://huggingface.co/api/models/" + q.Q
+	if q.Verify {
+		endpoint += "?blobs=true"
+	}
+	if err := e.read(ctx, endpoint, nil, &r); err != nil {
 		return nil, err
 	}
 	if !strings.EqualFold(r.ID, q.Q) {
@@ -272,7 +279,7 @@ func (e *Engine) hf(ctx context.Context, q Query) ([]Item, error) {
 	for _, f := range r.Siblings {
 		if strings.HasSuffix(f.Rfilename, ".safetensors") || strings.HasSuffix(f.Rfilename, ".gguf") {
 			it.State = "manifest"
-			it.Files = append(it.Files, File{Name: f.Rfilename})
+			it.Files = append(it.Files, File{Name: f.Rfilename, Size: fmt.Sprint(f.Size)})
 		}
 	}
 	return []Item{it}, nil
@@ -334,6 +341,7 @@ func (e *Engine) github(ctx context.Context, q Query) ([]Item, error) {
 	var r struct {
 		Assets []struct {
 			Name, Digest string
+			Size         int64
 			URL          string `json:"browser_download_url"`
 		}
 	}
@@ -344,6 +352,7 @@ func (e *Engine) github(ctx context.Context, q Query) ([]Item, error) {
 	for _, v := range r.Assets {
 		if validExt("software", v.Name) && strings.HasPrefix(v.URL, "https://github.com/"+repo+"/releases/download/") {
 			it := item(repo+" "+v.Name, v.URL, "installer", "unchecked")
+			it.SizeBytes = v.Size
 			if strings.HasPrefix(v.Digest, "sha256:") {
 				it.SHA = cleanSHA(strings.TrimPrefix(v.Digest, "sha256:"))
 			}

@@ -1,6 +1,23 @@
-# Resource Search · 本地后端 POC
+# SourceScout
 
-[实测汇总](reports/summary.md) · [测试词与验收目标](testdata/cases.json) · [去重微基准](reports/bench.txt)
+本地多源搜索，支持影视、图书、软件、论文、AI 模型和 Ubuntu 系统镜像。网页由 Go 嵌入提供，不需要额外的前端服务器。
+
+## 网页试搜
+
+启动后打开 [SourceScout](http://127.0.0.1:18770/)，选择类别，输入关键词或点击示例。点搜索框旁的调节图标可以限定夸克、关闭检测、填写别名。点击结果标题展开来源、文件列表和检测说明。按「停止」保留已经返回的结果，再发起搜索会取消旧请求。
+
+大小未知时显示「—」。HTTP 206 按 Content-Range 的总量展示，不能用响应片段长度。网盘展示主文件大小，模型在各个权重文件大小都已知时求和。「仅显示检测通过」包括文件名及类型匹配、文件开头可读、阅读页可访问和权重清单可见，不保证完整下载或文件安全。
+
+### 流式接口
+
+`POST /search/stream` 与 `POST /search` 接受相同 JSON。网页用 fetch 读取 SSE。每次请求依次返回 start（本轮来源）、source（一个来源的 stat 和 items）、checked（每个完成检测的条目）和 done（与原接口一致的最终去重排序结果）。按 url 覆盖，完成后以 done 为准。搜索词发送至所选上游，页面不保存搜索历史。
+
+```sh
+curl -N http://127.0.0.1:18770/search/stream -H 'Content-Type: application/json' \
+  -d '{"kind":"book","q":"动手学深度学习","verify":true}'
+```
+
+[测试词与验收目标](testdata/cases.json)
 
 Go 标准库负责 HTTP 服务、并发检索、去重、排序及直链探测。Python Playwright 子进程仅在需要检查夸克目录时启动，用无账号的临时浏览器读取目录。Go 适合这类并发等待上游、需要超时与取消的服务。现有浏览器自动化直接复用 Python。当前数据不能证明某门语言绝对最快。CPU 微基准和联网搜索分开测量。
 
@@ -18,8 +35,10 @@ Go 标准库负责 HTTP 服务、并发检索、去重、排序及直链探测�
 python3 -m venv .venv
 .venv/bin/python -m pip install playwright==1.52.0
 go build -o .server .
-./.server -python .venv/bin/python -pansou http://127.0.0.1:18888 -reference testdata/reference.json
+./.server -python .venv/bin/python -pansou http://127.0.0.1:18888
 ```
+
+若有私有历史分享清单，可另加 `-reference testdata/reference.json`，格式为 `[{"title":"片名","ids":["分享ID"]}]`。历史 ID、reports/ 和 .server 仅在本地保留。
 
 默认使用已安装的 Chrome。没有 Chrome 可用 `.venv/bin/python -m playwright install chromium` 后设置 `export CHROME_CHANNEL=""` 再启动服务。两个服务只监听本机，没有安装开机启动项。已有进程运行时无需重复启动。以前台运行时按 Ctrl+C 停止 Go 服务，用 `docker stop resource-search-pansou` 结束临时容器。
 

@@ -33,9 +33,10 @@ for case in cases:
 doc.extend(["",f"正例命中 **{hits}/{positives}**。正文中的 URL 数尚未合并镜像。负例只检查有无误报。样本经过定向选择，不代表互联网整体覆盖率。","",
             "## 电影 · 发现与复核", ""])
 r=load("reports/film.json")
-ref=set(load("testdata/reference.json")[0]["ids"])
+refpath = Path("testdata/reference.json")
+ref = set(load(refpath)[0]["ids"]) if refpath.is_file() else set()
 recalled={i["url"].split("/")[-1] for i in r["items"] if i["sources"]!=["reference"]} & ref
-doc.extend([f"查询于 {r['at']}。按上轮 {len(ref)} 条分享 ID 计算，实时找回 {len(recalled)} 条，分母包含失效链接。这一指标只衡量检索，不能代替有效文件命中率。",
+doc.extend([f"查询于 {r['at']}。按上轮 {len(ref)} 条分享 ID 计算，实时找回 {len(recalled)} 条，分母包含失效链接。这一指标只衡量检索，不能代替有效文件命中率。" if ref else "未载入本地历史样本，仅统计本次检索结果。",
             f"实时满足片名与文件类型的候选合并疑似镜像后为 {r['live_verified_groups']} 组，加入历史链接复核后为 {r['verified_groups']} 组。", "",
             "|检索路径|返回记录|独立增量 ID¹|满足文件名与类型|","|---|---:|---:|---:|"])
 names={s["source"] for s in r["sources"]}-{"reference"}

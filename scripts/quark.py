@@ -75,9 +75,12 @@ async def main(ids):
                     if n:
                         return dict(state="unknown", reason=type(exc).__name__)
                     await asyncio.sleep(1)
+        async def publish(sid):
+            result = await probe(sid)
+            print(json.dumps({"id": sid, "check": result}, ensure_ascii=False), flush=True)
+
         try:
-            results=await asyncio.gather(*(probe(sid) for sid in ids))
-            print(json.dumps(dict(zip(ids,results)), ensure_ascii=False))
+            await asyncio.gather(*(publish(sid) for sid in ids))
         finally:
             await browser.close()
 
