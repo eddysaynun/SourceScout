@@ -1,0 +1,79 @@
+[
+  {
+    "id": "film",
+    "target": "file_match",
+    "kind": "film",
+    "q": "瘴气营地的青春性事与死亡",
+    "channel": "quark",
+    "aliases": [
+      "Teenage Sex and Death at Camp Miasma"
+    ],
+    "include_known": true
+  },
+  {
+    "id": "textbook",
+    "target": "bytes",
+    "kind": "book",
+    "q": "动手学深度学习"
+  },
+  {
+    "id": "classic",
+    "target": "readable",
+    "kind": "book",
+    "q": "红楼梦",
+    "aliases": [
+      "紅樓夢"
+    ]
+  },
+  {
+    "id": "software",
+    "target": "bytes",
+    "kind": "software",
+    "q": "obsproject/obs-studio",
+    "aliases": [
+      "obs"
+    ]
+  },
+  {
+    "id": "linux",
+    "target": "bytes",
+    "kind": "linux",
+    "q": "Ubuntu 24.04 desktop"
+  },
+  {
+    "id": "paper",
+    "target": "bytes",
+    "kind": "paper",
+    "q": "Attention Is All You Need",
+    "expected": "1706.03762"
+  },
+  {
+    "id": "model",
+    "target": "manifest",
+    "kind": "model",
+    "q": "Qwen/Qwen2.5-7B-Instruct"
+  },
+  {
+    "id": "novel",
+    "target": "metadata",
+    "kind": "book",
+    "q": "三体",
+    "expected": "OL17267881W"
+  },
+  {
+    "id": "negative",
+    "target": "none",
+    "kind": "book",
+    "q": "不存在的测试书名-rcp-753931"
+  },
+  {
+    "id": "cloudbook",
+    "kind": "book",
+    "q": "动手学深度学习",
+    "target": "file_match",
+    "channel": "quark",
+    "aliases": [
+      "Dive into Deep Learning"
+    ]
+  }
+]

@@ -1,0 +1,82 @@
+# Resource Search · 本地后端 POC
+
+[实测汇总](reports/summary.md) · [测试词与验收目标](testdata/cases.json) · [去重微基准](reports/bench.txt)
+
+Go 标准库负责 HTTP 服务、并发检索、去重、排序及直链探测。Python Playwright 子进程仅在需要检查夸克目录时启动，用无账号的临时浏览器读取目录。Go 适合这类并发等待上游、需要超时与取消的服务。现有浏览器自动化直接复用 Python。当前数据不能证明某门语言绝对最快。CPU 微基准和联网搜索分开测量。
+
+## 启动
+
+在本项目根目录执行。实测环境为 macOS ARM64、Go 1.26.1、Python 3.11、Playwright 1.52.0、Chrome 和 Docker。纯目录和官方来源检索只需 Go，执行 `go run .` 即可。完整复跑如下。
+
+```sh
+# 终端一。仅首次需要拉取固定摘要的 PanSou 镜像
+./scripts/pansou.sh
+```
+
+```sh
+# 终端二。若本机已安装 Playwright，可直接用 python3
+python3 -m venv .venv
+.venv/bin/python -m pip install playwright==1.52.0
+go build -o .server .
+./.server -python .venv/bin/python -pansou http://127.0.0.1:18888 -reference testdata/reference.json
+```
+
+默认使用已安装的 Chrome。没有 Chrome 可用 `.venv/bin/python -m playwright install chromium` 后设置 `export CHROME_CHANNEL=""` 再启动服务。两个服务只监听本机，没有安装开机启动项。已有进程运行时无需重复启动。以前台运行时按 Ctrl+C 停止 Go 服务，用 `docker stop resource-search-pansou` 结束临时容器。
+
+## 请求
+
+```sh
+curl -sS http://127.0.0.1:18770/health
+
+curl -sS http://127.0.0.1:18770/search -H 'Content-Type: application/json' \
+  -d '{"kind":"film","q":"瘴气营地的青春性事与死亡","aliases":["Teenage Sex and Death at Camp Miasma"],"channel":"quark","verify":true}' | python3 -m json.tool --no-ensure-ascii
+
+curl -sS http://127.0.0.1:18770/search -H 'Content-Type: application/json' \
+  -d '{"kind":"software","q":"obsproject/obs-studio","aliases":["obs"],"verify":true}'
+```
+
+| 字段 | 意义 |
+|---|---|
+| q / kind | 必填。类别为 film、book、paper、software、linux、model |
+| channel | 可省略。quark 严格限定夸克，不会拿官网 PDF 填充网盘结果 |
+| aliases | 最多 5 个别名，用于名称匹配。当前需要调用方提供译名。软件指定 owner/repo 时首个别名作为 Homebrew token |
+| verify | 默认 false，返回候选及上游已有的元数据。true 增加目录或文件探测，插件首次为空时延迟 10 秒复查一次 |
+| include_known | 默认 false。仅用于电影回归，将配置文件中的历史分享加入复核并标 reference。历史独有链接不进入 live_urls 或 live_verified_groups |
+
+`GET /health` 只检查本进程配置。`POST /search` 返回 sources 的记录数、耗时和异常，某一路失败不会中止其他来源。空结果需结合 error 判断。raw 含所有记录，unique_urls 按规范 URL 合并，groups 合并同摘要或疑似镜像，items 保留全部独立链接供审计。默认按证据强弱排序，镜像降权。真正在库内去重可用 possible_mirrors 的对应关系。时间单位为毫秒。
+
+### 接入范围
+
+| kind | 适配器 | 范围 |
+|---|---|---|
+| film | PanSou 频道、插件、一个公开站点搜索，另可查 Wikidata | 不限渠道时才查 Wikidata。使用内置的频道和插件配置，未接通用商业搜索 API |
+| book | Open Library、中文维基文库、动手学深度学习官网 | 书目和阅读页按规范化题名匹配。作者站适配器只覆盖该教材 |
+| software | GitHub Releases、Homebrew Cask | 支持仓库全名或名称检索。GitHub 至多 6 个安装包，探测限制为配置的可信主机 |
+| linux | Ubuntu 发布目录 | 如 Ubuntu 24.04 desktop，取 amd64 种子，不连入 BT 网络 |
+| paper | OpenAlex、Crossref、arXiv | 标题匹配，保留不同 DOI；从标准 arXiv DOI 推导 PDF 并探测。基准另核对论文编号 |
+| model | Hugging Face、ModelScope | 传 org/model，检查文件列表是否含权重，不下载模型 |
+
+### 证据与限制
+
+- `file_match` 代表目录内有目标扩展名，且文件名、目录名或同目录 NFO 文件名中能匹配题名或别名。`listed` 仅确定文件类型。未识别缩写时宁可降权。尚无法判定正片、预告片、伪装文件或同名作品。
+- `bytes` 代表读取最多前 1024 字节，检查 PDF 标志、种子结构，或安装包的二进制响应。`readable` 检查阅读页标题与正文标记。`manifest` 代表可见权重文件名，`metadata` 仅书目或作品条目。无完整性、可执行安全或可分发性保证。
+- `expired`、`missing` 为明确失效，`locked` 需要权限或验证，`wrong_type` 为所检查目录中不含目标类型。`unknown` 为超时、未识别响应或目录检查不全。`unchecked` 未做探测。浏览器不登录、不下载、不执行附件，只展开单一路径最多 3 层，每次最多检查 16 个分享。多级或虚拟滚动目录可能漏项。
+- 同一分享 ID 合并来源。安装包使用发布方报告的 SHA-256，未自行计算。无哈希的单文件分享仅在文件名、展示大小和修改时间均相同的情况下判为疑似镜像。多文件集合不按第一项合并。
+- 查询并发上限 8。浏览器一次只处理一批，批内并发 3。普通来源预算 15 秒，插件 36 秒，整体 140 秒。适合本机实验。实际请求可能命中 PanSou 缓存，实时发现指当次由适配器返回，未把本地历史记录当作发现。没有数据库、后台刷新、公共鉴权或生产限流。不要向公网开放。公网展示需要另核数据使用权和内容授权。
+
+## 验证与复跑
+
+```sh
+go test -race ./...
+go vet ./...
+go test -run '^$' -bench=. -benchmem
+
+# 全部联网用例。写入 reports/，覆盖同名旧记录
+python3 scripts/run.py
+# 仅重跑指定测试时可改用 python3 scripts/run.py film film-title-only cloudbook
+python3 scripts/report.py
+```
+
+报告生成只用 Python 标准库，可以离线读取提交的 JSON。每题分别规定目标，论文要求正确 arXiv 编号，《三体》要求对应 Open Library 作品 ID。只查中文名的电影作为单独对照。没有把空白网页、传送门文档、未知或历史独有分享算作实时命中。
+
+样本用于验证实现，来源和策略曾根据这些题调整。不能将结果解释为全网覆盖率、盲测准确率或吞吐 SLA。下一轮建议冻结规则后，用独立保留集分品类评估 Top 5 命中、错误类型与每个源的独有贡献。

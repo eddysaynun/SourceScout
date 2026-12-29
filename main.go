@@ -1,0 +1,46 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+func main() {
+	port := flag.Int("port", 18770, "loopback port")
+	pan := flag.String("pansou", os.Getenv("PANSOU_URL"), "optional trusted PanSou endpoint")
+	known := flag.String("reference", "", "optional known Quark links JSON")
+	python := flag.String("python", "python3", "Playwright Python executable")
+	flag.Parse()
+	e := &Engine{client: &http.Client{Timeout: 16 * time.Second}, pan: strings.TrimRight(*pan, "/"), browser: make(chan struct{}, 1), slots: make(chan struct{}, 8), python: *python}
+	if *known != "" {
+		b, err := os.ReadFile(*known)
+		if err != nil {
+			log.Fatal(err)
+		}
+		var docs []struct {
+			Title string
+			IDs   []string
+		}
+		if err = json.Unmarshal(b, &docs); err != nil {
+			log.Fatal(err)
+		}
+		for _, doc := range docs {
+			for _, id := range doc.IDs {
+				m := share.FindStringSubmatch(quark + id)
+				if m == nil || m[1] != id {
+					log.Fatal("invalid share ID")
+				}
+				e.known = append(e.known, item(doc.Title, quark+id, "quark", "unchecked"))
+			}
+		}
+	}
+	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", *port), Handler: e.routes(), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 45 * time.Second}
+	log.Print("listening on ", srv.Addr)
+	log.Fatal(srv.ListenAndServe())
+}

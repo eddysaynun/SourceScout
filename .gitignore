@@ -1,0 +1,10 @@
+.server*
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local evaluation data and credentials
+reports/
+testdata/reference.json
+.env*
