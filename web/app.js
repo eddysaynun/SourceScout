@@ -1,4 +1,5 @@
-"use strict";
+import { picks } from "./picks.js";
+
 const $ = (id) => document.getElementById(id);
 const paths = {
   film: "M3 4h18v16H3z M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4M7 12h10",
@@ -150,10 +151,12 @@ const reasons = {
   "unexpected content": "响应内容与预期格式不符。",
   "host not on probe allowlist": "此主机不在检测范围内。",
 };
-let kind = "film",
-  categoryChosen = false,
-  homeData = {},
-  systemPicks = false,
+const homeParams = new URLSearchParams(location.search);
+const initialKind = homeParams.get("kind");
+let kind = Object.hasOwn(kinds, initialKind) ? initialKind : "film",
+  homeData = null,
+  homeRequest = 0,
+  systemPicks = kind === "software" && homeParams.get("tab") === "systems",
   rotation = 0,
   current = null,
   watching = null,
@@ -231,7 +234,7 @@ function reset() {
   watching?.abort();
   if (current) current.abort();
   current = null;
-  refreshHome();
+  if (!$("results").hidden) refreshHome();
   rows.clear();
   stats.clear();
   document.body.classList.remove("active");
@@ -239,7 +242,16 @@ function reset() {
   $("rows").replaceChildren();
   $("q").focus();
 }
-function selectKind(k) {
+// The active category survives a reload. Never put search text in the URL.
+function rememberCategory() {
+  const url = new URL(location.href);
+  if (kind === "film") url.searchParams.delete("kind");
+  else url.searchParams.set("kind", kind);
+  if (systemPicks) url.searchParams.set("tab", "systems");
+  else url.searchParams.delete("tab");
+  if (url.href !== location.href) history.replaceState(history.state, "", url);
+}
+function selectKind(k, systems = false) {
   if (k !== kind) {
     reset();
     $("q").value = "";
@@ -249,12 +261,11 @@ function selectKind(k) {
   }
   for (const b of $("kinds").children) b.setAttribute("aria-pressed", String(b.dataset.id === k));
   $("q").placeholder = kinds[k][1];
-  if (categoryChosen) {
-    rotation = 0;
-    systemPicks = false;
-    showPicks();
-    showHome(homeData);
-  }
+  rotation = 0;
+  systemPicks = k === "software" && systems;
+  rememberCategory();
+  showPicks();
+  if (homeData) showHome(homeData);
 }
 for (const [k, [title]] of Object.entries(kinds)) {
   const b = el("button");
@@ -263,13 +274,12 @@ for (const [k, [title]] of Object.entries(kinds)) {
   b.append(icon(k), title);
   b.onclick = () => {
     if (kind === k && !$("results").hidden) reset();
-    categoryChosen = true;
     selectKind(k);
   };
   $("kinds").append(b);
 }
 defaultChannels();
-selectKind(kind);
+selectKind(kind, systemPicks);
 $("q").oninput = () => {
   $("q").setCustomValidity("");
   if (!$("q").value) reset();
@@ -872,50 +882,14 @@ $("form").onsubmit = async (ev) => {
   }
 };
 
-const picks = {
-  film: [
-    "星际穿越", "现在就出发", "流浪地球", "死神来了", "西游记", "指环王", "哈尔的移动城堡", "盗梦空间",
-    "肖申克的救赎", "千与千寻", "阿凡达", "三体", "楚门的世界", "大明王朝1566", "疯狂动物城", "火星救援",
-    "瘴气营地的青春性事与死亡", "沙丘", "宇宙探索编辑部", "寻梦环游记", "机器人总动员", "漫长的季节", "甄嬛传", "地球脉动",
-  ],
-  book: [
-    "动手学深度学习", "红楼梦", "三体", "活着", "百年孤独", "挪威的森林", "西游记", "史记",
-    "水浒传", "三国演义", "小王子", "傲慢与偏见", "人类简史", "追风筝的人", "围城", "局外人",
-    "月亮与六便士", "呐喊", "乡土中国", "平凡的世界", "苏菲的世界", "海底两万里", "时间简史", "Pride and Prejudice",
-  ],
-  software: [
-    "obsproject/obs-studio", "firefox", "vlc", "iterm2", "blender", "krita", "visual-studio-code", "docker-desktop",
-    "gimp", "inkscape", "libreoffice", "zotero", "calibre", "handbrake", "iina", "audacity",
-    "orbstack", "raycast", "obsidian", "wireshark", "brave-browser", "git-credential-manager", "notion", "sublime-text",
-  ],
-  systems: [
-    "Debian", "Arch Linux", "Fedora", "Ubuntu 24.04 desktop", "Windows 11", "macOS", "Linux Mint", "openSUSE",
-    "FreeBSD", "AlmaLinux", "Rocky Linux", "Windows 10", "Ubuntu 24.04 server", "Fedora Server", "Ubuntu 22.04 desktop", "Ubuntu 22.04 server",
-  ],
-  paper: [
-    "Attention Is All You Need", "Deep Residual Learning for Image Recognition", "Denoising Diffusion Probabilistic Models",
-    "Generative Adversarial Nets", "Adam: A Method for Stochastic Optimization", "Language Models are Few-Shot Learners",
-    "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
-    "Auto-Encoding Variational Bayes", "Playing Atari with Deep Reinforcement Learning", "Deep Learning", "Scaling Laws for Neural Language Models",
-    "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models", "LoRA: Low-Rank Adaptation of Large Language Models",
-    "Learning Transferable Visual Models From Natural Language Supervision", "The Illustrated Transformer",
-    "Segment Anything", "Neural Ordinary Differential Equations",
-  ],
-  model: [
-    "Qwen/Qwen3.5", "openai/whisper-small", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-7B-Instruct",
-    "google/gemma-2-2b-it", "BAAI/bge-m3", "Qwen/Qwen3-8B", "openai/whisper-large-v3",
-    "google-bert/bert-base-uncased", "openai/clip-vit-base-patch32", "FacebookAI/roberta-base", "mistralai/Mistral-7B-Instruct-v0.3",
-    "Qwen/Qwen3-Embedding-0.6B", "deepseek-ai/DeepSeek-V3", "sentence-transformers/all-MiniLM-L6-v2",
-    "facebook/bart-large-cnn", "google/flan-t5-base", "BAAI/bge-small-zh-v1.5",
-  ],
-};
 let quality = {};
 function shortcut(v) {
   const btn = el("button");
   btn.type = "button";
   btn.title = v.title;
   btn.onclick = () => {
-    selectKind(v.kind === "linux" ? "software" : v.kind);
+    const category = v.kind === "linux" ? "software" : v.kind;
+    selectKind(category, category === "software" && picks.systems.includes(v.title));
     defaultChannels();
     if (v.channel) {
       selected.clear();
@@ -931,9 +905,7 @@ function shortcut(v) {
   return btn;
 }
 function showPicks() {
-  if (!categoryChosen) return;
   const type = kind === "software" && systemPicks ? "systems" : kind;
-  $("recommendations").hidden = false;
   $("pickTitle").textContent = kinds[kind][0] + "推荐";
   $("softwareKinds").hidden = kind !== "software";
   for (const btn of $("softwareKinds").children) {
@@ -956,6 +928,7 @@ function showPicks() {
 for (const btn of $("softwareKinds").children) {
   btn.onclick = () => {
     systemPicks = btn.dataset.type === "systems";
+    rememberCategory();
     rotation = 0;
     showPicks();
   };
@@ -967,20 +940,16 @@ function showHome(data) {
   $("hotList").replaceChildren(
     ...hot.map((v, i) => {
       const b = shortcut(v);
-      b.append(
-        el("strong", String(i + 1)),
-        el("span", v.title, "pickTitle"),
-        el("small", v.count + " 次"),
-      );
+      b.append(el("strong", String(i + 1)), el("span", v.title, "pickTitle"));
       return b;
     }),
   );
   if (!hot.length) {
     const empty = el("div", "", "noHot");
-    empty.append(icon("chart", 30), el("span", "暂无站内搜索记录"));
+    empty.append(icon("chart", 30), el("span", data.unavailable ? "热榜暂时不可用" : "暂无上榜词"));
     $("hotList").append(empty);
   }
-  const fresh = categoryChosen ? (data.ready || []).filter((v) => v.kind === kind).slice(0, 5) : [];
+  const fresh = (data.ready || []).filter((v) => v.kind === kind).slice(0, 5);
   $("fresh").hidden = !fresh.length;
   $("freshList").replaceChildren(
     ...fresh.map((v) => {
@@ -992,11 +961,14 @@ function showHome(data) {
   );
 }
 async function refreshHome() {
+  const request = ++homeRequest;
   try {
-    const response = await fetch("/discover", { cache: "no-store" });
-    if (response.ok) showHome(await response.json());
+    const response = await fetch("/discover", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    if (request === homeRequest) showHome(data);
   } catch {
-    /* The curated list also works offline. */
+    if (request === homeRequest && !homeData) showHome({ public: true, unavailable: true });
   }
 }
 $("cycle").prepend(icon("refresh", 15));
@@ -1016,8 +988,6 @@ $("clearHot").onclick = async () => {
 };
 $("fresh").querySelector("strong").prepend(icon("pass", 16));
 $("discover").querySelectorAll("h2")[1].prepend(icon("rising", 20));
-showPicks();
-showHome({});
 refreshHome();
 fetch("/quality")
   .then((r) => (r.ok ? r.json() : {}))

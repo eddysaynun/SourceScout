@@ -442,3 +442,73 @@ test(
     assert.equal((await read("/quality")).demo.samples, 2048);
   },
 );
+
+import { record } from "./native.js";
+const discover = async (DB) => (await worker.fetch(new Request(base + "/discover"), { DB })).json();
+
+test(
+  "only web searches affect the chart, including cache hits but never status polls",
+  { skip: !sqlite },
+  async (t) => {
+    const DB = database(),
+      pending = [],
+      ctx = { waitUntil: (p) => pending.push(p) };
+    t.mock.method(globalThis, "fetch", async () => new Response(html));
+    const search = async (path, fromWeb) => {
+      const requestHeaders = fromWeb ? { "X-SourceScout": "web" } : {};
+      const res = await worker.fetch(request(path, film, requestHeaders), { DB }, ctx);
+      assert.equal(res.status, 200);
+      await res.text();
+      await Promise.all(pending);
+    };
+    await search("/search", false);
+    assert.deepEqual((await discover(DB)).trending, []);
+    await search("/search/stream", true);
+    assert.deepEqual((await discover(DB)).trending, [{ kind: "film", title: "星际穿越", count: 1 }]);
+    await search("/search/status", true);
+    await search("/search", true);
+    assert.deepEqual((await discover(DB)).trending, [{ kind: "film", title: "星际穿越", count: 2 }]);
+  },
+);
+test(
+  "existing sparse records map to public titles without revealing raw one-off queries",
+  { skip: !sqlite },
+  async () => {
+    const DB = database(),
+      day = Math.floor(now() / 86400);
+    const hit = (d, kind, key, title, count) =>
+      DB.prepare("INSERT INTO heat VALUES(?,?,?,?,?)").bind(d, kind, key, title, count).run();
+    await hit(day - 6, "film", "星际穿越", "星 际.穿越", 1);
+    await hit(day, "film", "星际穿越", "星际穿越", 1);
+    await hit(day - 7, "film", "星际穿越", "星际穿越", 30);
+    await hit(day, "book", "星际穿越", "星际穿越", 1);
+    await hit(day, "book", "test", "Test", 2);
+    await hit(day, "software", "debian", "DEBIAN", 1);
+    const home = await discover(DB);
+    assert.deepEqual(home.trending, [
+      { kind: "film", title: "星际穿越", count: 2 },
+      { kind: "software", title: "Debian", count: 1 },
+    ]);
+    await record(DB, { kind: "book", q: "Test" });
+    assert.deepEqual((await discover(DB)).trending[0], { kind: "book", title: "Test", count: 3 });
+    assert.equal(record(DB, { kind: "film", q: "someone@example.invalid" }), undefined);
+    assert.equal(record(DB, { kind: "book", q: "https://example.invalid/" }), undefined);
+  },
+);
+test(
+  "only observed titles rank, at most six, and direct category picks also work for papers",
+  { skip: !sqlite },
+  async () => {
+    const DB = database();
+    assert.deepEqual((await discover(DB)).trending, []);
+    for (const title of ["三体", "指环王", "西游记", "现在就出发", "阿凡达", "沙丘", "甄嬛传"])
+      await record(DB, { kind: "film", q: title });
+    const title = "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding";
+    await record(DB, { kind: "paper", q: title });
+    const { trending } = await discover(DB);
+    assert.equal(trending.length, 6);
+    assert.deepEqual(trending[0], { kind: "paper", title, count: 1 });
+    assert(trending.every((r) => r.count === 1));
+    assert.equal((await discover(undefined)).unavailable, true);
+  },
+);

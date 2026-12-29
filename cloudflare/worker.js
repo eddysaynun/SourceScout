@@ -27,7 +27,7 @@ function offline(path, q) {
       indexes: catalog.counts,
       public: true,
     });
-  if (path === "/discover") return json({ trending: [], ready: [], public: true });
+  if (path === "/discover") return json({ trending: [], ready: [], public: true, unavailable: true });
   if (path === "/quality") return json({});
   if (path === "/search/status" || path === "/search/check") return json({ error: "cache unavailable" }, 503);
   const now = Date.now();

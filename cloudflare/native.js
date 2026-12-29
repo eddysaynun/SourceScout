@@ -1,3 +1,4 @@
+import { picks } from "../web/picks.js";
 import { parseTarget } from "./drives.js";
 import { indexed } from "./index.js";
 import { catalog, checked, merge, norm, now, shares } from "./common.js";
@@ -5,6 +6,15 @@ import { applyChecks, fileCheck, saveCheck } from "./checks.js";
 import { getJob, realtime, saveResources } from "./feeds.js";
 import { schedule, usage } from "./scheduler.js";
 import { official } from "./providers.js";
+
+// Low-volume traffic can rank public suggestions immediately, without
+// disclosing the text of a visitor's one-off query. Systems belong to software.
+const publicTitles = new Map();
+for (const [section, titles] of Object.entries(picks)) {
+  const kind = section === "systems" ? "software" : section;
+  for (const title of titles) publicTitles.set(kind + ":" + norm(title), title);
+}
+const publicTerms = JSON.stringify([...publicTitles.keys()]);
 
 export async function info(db, path) {
   if (path === "/health")
@@ -22,20 +32,30 @@ export async function info(db, path) {
       ),
     };
   if (path === "/quality") return getJob(db, "quality", {});
-  const hot = await db
+  const day = Math.floor(now() / 86400);
+  const { results } = await db
     .prepare(
-      `SELECT kind,title,sum(hits) count FROM heat WHERE day>=?
-    GROUP BY kind,term HAVING sum(hits)>=3 ORDER BY count DESC LIMIT 6`,
+      `SELECT kind,term,min(title) AS title,sum(hits) AS count FROM heat WHERE day BETWEEN ? AND ?
+    GROUP BY kind,term
+    HAVING sum(hits)>=3 OR (kind || ':' || term) IN (SELECT value FROM json_each(?))
+    ORDER BY count DESC,max(day) DESC,max(rowid) DESC LIMIT 6`,
     )
-    .bind(Math.floor(now() / 86400) - 6)
+    .bind(day - 6, day, publicTerms)
     .all();
-  return { public: true, trending: hot.results, ready: await getJob(db, "ready", []) };
+  const trending = results.map(({ kind, term, title, count }) => ({
+    kind,
+    title: publicTitles.get(kind + ":" + term) ?? title,
+    count,
+  }));
+  return { public: true, trending, ready: await getJob(db, "ready", []) };
 }
 export function record(db, q) {
-  if (q.q.length > 80 || /[@:?=&]|\d{8}|https|token|password/i.test(q.q)) return;
+  const term = norm(q.q);
+  const title = publicTitles.get(q.kind + ":" + term);
+  if (!title && (q.q.length > 80 || /[@:?=&]|\d{8}|https|token|password/i.test(q.q))) return;
   return db
     .prepare(`INSERT INTO heat VALUES(?,?,?,?,1) ON CONFLICT(day,kind,term) DO UPDATE SET hits=hits+1`)
-    .bind(Math.floor(now() / 86400), q.kind, norm(q.q), q.q)
+    .bind(Math.floor(now() / 86400), q.kind, term, title ?? q.q)
     .run();
 }
 function rank(v, scores) {
