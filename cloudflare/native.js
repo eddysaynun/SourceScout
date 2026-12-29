@@ -1,4 +1,5 @@
-import { catalog, checked, item, merge, norm, now, shares, terms } from "./common.js";
+import { indexed } from "./index.js";
+import { catalog, checked, merge, norm, now, shares } from "./common.js";
 import { applyChecks, fileCheck, saveCheck } from "./checks.js";
 import { getJob, realtime, saveResources } from "./feeds.js";
 import { schedule, usage } from "./scheduler.js";
@@ -36,46 +37,6 @@ export function record(db, q) {
     .bind(Math.floor(now() / 86400), q.kind, norm(q.q), q.q)
     .run();
 }
-const types = ["catalog", "model", "torrent", "pdf", "iso", "installer"];
-async function indexed(db, q) {
-  const keys = terms(q),
-    channels = q.channels.flatMap((c) => (c === "official" ? types : c));
-  const filter = (field) => keys.map(() => "instr(" + field + ",?)>0").join(" OR ");
-  const rows = await db.batch([
-    db
-      .prepare(
-        `SELECT item FROM resources WHERE kind=? AND channel IN (SELECT value FROM json_each(?))
-      AND (${filter("term")}) LIMIT 70`,
-      )
-      .bind(q.kind, JSON.stringify(channels), ...keys),
-    db
-      .prepare(`SELECT content FROM catalogs WHERE kind=? AND (${filter("content")}) LIMIT 16`)
-      .bind(q.kind, ...keys),
-  ]);
-  const out = rows[0].results.map((r) => JSON.parse(r.item));
-  for (const row of rows[1].results) {
-    for (const line of row.content.split("\n")) {
-      const [term, title, url, channel, source] = line.split("\t");
-      if (!keys.some((k) => term.includes(k)) || !q.channels.includes(channel)) continue;
-      const type =
-        channel !== "official"
-          ? channel
-          : source === "public:papers"
-            ? "pdf"
-            : q.kind === "model"
-              ? "model"
-              : "catalog";
-      out.push({
-        ...item(title, url, type, channel === "official" ? "metadata" : "link"),
-        sources: [source],
-      });
-      if (out.length >= 95) break;
-    }
-    if (out.length >= 95) break;
-  }
-  return merge(out).map((v) => (shares.includes(v.type) ? { ...v, state: "link" } : v));
-}
-
 function rank(v, scores) {
   const score = Math.max(0, ...v.sources.map((n) => scores[n]?.score ?? 50));
   return (
@@ -105,7 +66,7 @@ function summarize(q, items, sources, start, cached) {
     verified_groups: new Set(items.filter(checked).map((v) => norm(v.title))).size,
   };
 }
-const cacheKey = (q) => JSON.stringify([q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
+const cacheKey = (q) => JSON.stringify([2, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
 export async function search(env, ctx, q, status, emit = () => {}) {
   const start = Date.now(),
     db = env.DB,
@@ -129,17 +90,17 @@ export async function search(env, ctx, q, status, emit = () => {}) {
     );
   }
   if (status) return null;
+  const scores = getJob(db, "quality", {}).catch(() => ({}));
   const jobs = { d1: () => indexed(db, q) };
   if (q.channels.includes("official")) Object.assign(jobs, official(q));
   if (q.channels.some((c) => shares.includes(c)) && ["film", "book", "software"].includes(q.kind))
-    jobs["pan:tg"] = () => realtime(q);
+    jobs["pan:tg"] = async () => realtime(db, q, await scores);
   emit("start", Object.keys(jobs));
   const sources = [],
     results = [],
     checks = [],
     testing = new Set();
   let driveWork;
-  const scores = getJob(db, "quality", {}).catch(() => ({}));
   await Promise.all(
     Object.entries(jobs).map(async ([source, run]) => {
       const begun = Date.now();

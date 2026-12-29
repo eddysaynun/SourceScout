@@ -12,6 +12,8 @@ GitHub 仓库的 main 分支触发 Cloudflare Workers Builds。构建命令为 `
 npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 ```
 
+既有数据库首次增加全文索引时，应用 schema 后运行一次 `npx wrangler d1 execute sourcescout --remote --file cloudflare/reindex.sql`。新库先建表再导入即可。资源和目录通过 SQL 触发器维护 FTS5 三元组索引，少于三个字符的查询回退到子串搜索。
+
 检查 `/health` 的 `revision` 与线上提交哈希前 12 位是否相同，确认 `mode=cloudflare`、`storage=D1`，并观察 `cron.at` 的 Unix 秒数是否持续更新。`mode=catalog` 表示降级到 Worker 包内的公开目录，此时没有实时检测。若发布需要回退，选择同样使用 D1 的版本，保留现有数据表。
 
 ## 采集与检测

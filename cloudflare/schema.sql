@@ -30,3 +30,33 @@ CREATE TABLE IF NOT EXISTS catalogs(
   source TEXT, kind TEXT, part INTEGER, content TEXT, updated INTEGER,
   PRIMARY KEY(kind,source,part)
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS resource_fts USING fts5(
+  term, content='resources', content_rowid='rowid', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS resources_ai AFTER INSERT ON resources BEGIN
+  INSERT INTO resource_fts(rowid,term) VALUES (NEW.rowid,NEW.term);
+END;
+CREATE TRIGGER IF NOT EXISTS resources_ad AFTER DELETE ON resources BEGIN
+  INSERT INTO resource_fts(resource_fts,rowid,term) VALUES('delete',OLD.rowid,OLD.term);
+END;
+CREATE TRIGGER IF NOT EXISTS resources_au AFTER UPDATE OF term ON resources
+WHEN OLD.term<>NEW.term BEGIN
+  INSERT INTO resource_fts(resource_fts,rowid,term) VALUES('delete',OLD.rowid,OLD.term);
+  INSERT INTO resource_fts(rowid,term) VALUES(NEW.rowid,NEW.term);
+END;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS catalog_fts USING fts5(
+  content, content='catalogs', content_rowid='rowid', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS catalogs_ai AFTER INSERT ON catalogs BEGIN
+  INSERT INTO catalog_fts(rowid,content) VALUES (NEW.rowid,NEW.content);
+END;
+CREATE TRIGGER IF NOT EXISTS catalogs_ad AFTER DELETE ON catalogs BEGIN
+  INSERT INTO catalog_fts(catalog_fts,rowid,content) VALUES('delete',OLD.rowid,OLD.content);
+END;
+CREATE TRIGGER IF NOT EXISTS catalogs_au AFTER UPDATE OF content ON catalogs
+WHEN OLD.content<>NEW.content BEGIN
+  INSERT INTO catalog_fts(catalog_fts,rowid,content) VALUES('delete',OLD.rowid,OLD.content);
+  INSERT INTO catalog_fts(rowid,content) VALUES(NEW.rowid,NEW.content);
+END;

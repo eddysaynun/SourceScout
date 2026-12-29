@@ -1,4 +1,16 @@
-import { catalog, download, item, merge, norm, now, readJSON, repo, share, shares } from "./common.js";
+import {
+  catalog,
+  download,
+  item,
+  merge,
+  norm,
+  now,
+  readJSON,
+  repo,
+  share,
+  shares,
+  matches,
+} from "./common.js";
 import { drain, queueChecks } from "./scheduler.js";
 
 function clean(html) {
@@ -58,18 +70,62 @@ async function page(kind, name, params = "") {
   if (!data.ids.length && !html.includes("tgme_channel_info")) throw Error("invalid feed");
   return data;
 }
-export async function realtime(q) {
+// Recompute from actual indexed origins instead of assuming a channel's
+// name identifies its provider. Several feeds publish on multiple drives.
+async function channelCoverage(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT substr(json_extract(item,'$.sources[0]'),4) name,
+    channel,count(*) samples FROM resources WHERE json_extract(item,'$.sources[0]') LIKE 'tg:%'
+    GROUP BY name,channel`,
+    )
+    .all();
+  const coverage = Object.create(null);
+  for (const row of results) {
+    (coverage[row.name] ??= Object.create(null))[row.channel] = row.samples;
+  }
+  await job(db, "coverage", coverage);
+}
+
+export function chooseFeeds(q, coverage, quality, slot) {
   const names = catalog.feeds.filter(([kind]) => kind === q.kind).map(([, name]) => name);
-  const offset = Math.floor(now() / 1800) % names.length;
-  const jobs = names
-    .concat(names)
-    .slice(offset, offset + 2)
-    .map((name) => page(q.kind, name, "?q=" + encodeURIComponent(q.q)));
-  const responses = await Promise.allSettled(jobs);
+  if (!names.length) return [];
+  const targets = new Set(q.channels.filter((c) => shares.includes(c)));
+  const weights = (name) => coverage[name] || {};
+  const gain = (name) => [...targets].reduce((n, id) => n + Math.log2(1 + (weights(name)[id] || 0)), 0);
+  const score = (name) => gain(name) * (quality["tg:" + name]?.score ?? 50);
+  const ranked = names.filter((n) => score(n) > 0);
+  const pool = ranked.length ? ranked : names;
+  const selected = [];
+  // First cover as many requested providers as possible, then rotate within
+  // that pool so that one large channel doesn't permanently hide the rest.
+  while (pool.length && selected.length < 3) {
+    pool.sort((a, b) => score(b) - score(a));
+    const idx = score(pool[0]) === 0 ? slot % pool.length : 0;
+    const [name] = pool.splice(idx, 1);
+    selected.push(name);
+    for (const type of Object.keys(weights(name))) targets.delete(type);
+  }
+  return selected;
+}
+
+export async function realtime(db, q, quality) {
+  const coverage = await getJob(db, "coverage", {});
+  const selected = chooseFeeds(q, coverage, quality, Math.floor(now() / 1800));
+  if (!selected.length) return [];
+  const jobs = selected.map((name) => [name, q.q]);
+  const alt = q.aliases.find((a) => norm(a) !== norm(q.q));
+  if (alt) jobs.push([selected[0], alt]);
+  const responses = await Promise.allSettled(
+    jobs.map(([name, text]) => page(q.kind, name, "?q=" + encodeURIComponent(text))),
+  );
   if (responses.every((x) => x.status === "rejected")) throw Error("feeds unavailable");
-  return responses
-    .flatMap((x) => x.value?.items || [])
-    .filter((v) => q.channels.includes(v.type) && norm(v.title).includes(norm(q.q)));
+  return merge(
+    responses
+      .flatMap((x) => x.value?.items || [])
+      .filter((v) => q.channels.includes(v.type) && matches(q, v.title)),
+    32,
+  );
 }
 
 export async function saveResources(db, kind, list) {
@@ -263,6 +319,8 @@ export async function tick(event, env) {
   if (minute % 3 === 0) tasks.history = sync(db, feeds[(Math.floor(minute / 3) + 1) % feeds.length], true);
   if (minute % 15 === 0) tasks.refresh = refresh(db, Math.floor(minute / 15));
   if (needRollup) tasks.rollup = rollup(db);
+  if (minute % 360 === 7 || !(await db.prepare("SELECT 1 FROM jobs WHERE id='coverage'").first()))
+    tasks.coverage = channelCoverage(db);
   if (minute % 1440 === 2) tasks.cleanup = cleanup(db);
   const jobs = await Promise.allSettled(Object.values(tasks));
   const failures = Object.keys(tasks).filter((key, i) => jobs[i].status === "rejected");

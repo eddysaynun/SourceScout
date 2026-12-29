@@ -229,3 +229,59 @@ test("a rate limited provider cools down without trying a browser", { skip: !sql
   assert.equal((await DB.prepare("SELECT count(*) n FROM queue").first()).n, 0);
   assert.equal((await usage(DB)).browser.used, 0);
 });
+
+import { indexed } from "./index.js";
+import { chooseFeeds } from "./feeds.js";
+test(
+  "small keywords, punctuation, normalized aliases, and FTS trigger updates",
+  { skip: !sqlite },
+  async () => {
+    const db = database(),
+      row = parseFeed("film", "demo", html).items[0];
+    await saveResources(db, "film", [row]);
+    const find = (q, aliases = []) => indexed(db, { ...film, q, aliases });
+    assert.equal((await find("星际")).length, 1);
+    assert.equal((await find("星际 - 穿越")).length, 1);
+    assert.equal((await find("Interstellar", ["星际穿越"])).length, 1);
+    assert.equal((await find("Interstellar", ["星际"])).length, 1);
+    assert.equal((await find("Missing")).length, 0);
+    await db.prepare("UPDATE resources SET term=?").bind("comet").run();
+    assert.equal((await find("COMET")).length, 1);
+    assert.equal((await find("星际穿越")).length, 0);
+    await db.prepare("DELETE FROM resources").run();
+    assert.equal((await find("COMET")).length, 0);
+    await db
+      .prepare("INSERT INTO catalogs VALUES ('demo','film',0,?,0)")
+      .bind("星际穿越\t星际穿越\thttps://pan.quark.cn/s/test\tquark\tdemo")
+      .run();
+    assert.equal((await find("星际穿越")).length, 1);
+    await db.prepare("UPDATE catalogs SET content=''").run();
+    assert.equal((await find("星际穿越")).length, 0);
+  },
+);
+test("provider fairness and fresh evidence apply before the result limit", { skip: !sqlite }, async () => {
+  const db = database();
+  const row = parseFeed("film", "demo", html).items[0];
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...row, url: row.url + i }));
+  rows.push({ ...row, type: "baidu", url: "https://pan.baidu.com/s/1example" });
+  for (let i = 0; i < rows.length; i += 25) await saveResources(db, "film", rows.slice(i, i + 25));
+  await db
+    .prepare("INSERT INTO evidence VALUES(?,'demo','listed','{}',0,?)")
+    .bind(rows[99].url, now() + 60)
+    .run();
+  const items = await indexed(db, { ...film, aliases: [] });
+  assert.equal(items.length, 72);
+  assert(items.some((x) => x.type === "baidu"));
+  assert(items.some((x) => x.url === rows[99].url));
+});
+test("channel selection uses observed coverage, not just its name", () => {
+  const coverage = {
+    qukanmovie: { 115: 20 },
+    quarkfree: { quark: 3, baidu: 10 },
+    netdisk_movies: { aliyun: 50, quark: 9 },
+  };
+  assert.deepEqual(chooseFeeds({ ...film, channels: ["115"] }, coverage, {}, 0), ["qukanmovie"]);
+  const feeds = chooseFeeds(film, coverage, {}, 0);
+  assert.equal(feeds[0], "quarkfree");
+  assert(!feeds.includes("qukanmovie"));
+});
