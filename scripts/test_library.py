@@ -353,7 +353,13 @@ class LibraryTest(unittest.TestCase):
                     page.get_by_role("button", name="收藏整个专题").click()
                 else:
                     page.locator(".bookmark").first.click()
-                page.locator(".providers button", has_text=name).click()
+                provider = page.get_by_role("button", name=name + " 登录", exact=True)
+                if name == "Google":
+                    icon = provider.locator("img")
+                    expect(icon).to_have_attribute("alt", "")
+                    expect(icon).to_have_attribute("src", "/google-g.png")
+                    icon.evaluate("image => image.decode()")
+                provider.click()
                 expect(page.locator("#account")).to_have_text("云")
                 if name == "GitHub":
                     expect(page.get_by_label("专题名称")).to_have_value("读懂 Transformer")

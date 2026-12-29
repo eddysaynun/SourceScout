@@ -166,7 +166,7 @@ export async function account(next, item) {
   } else m.ok.hidden = true;
   const providers = el("div", "", "providers");
   for (const id of enabled.filter((id) => id !== "email")) {
-    const b = button(id === "github" ? "GitHub" : "Google", async () => {
+    const b = button(id === "github" ? "GitHub 登录" : "Google 登录", async () => {
       b.disabled = true;
       try {
         const sdk = await auth();
@@ -180,7 +180,13 @@ export async function account(next, item) {
       }
     });
     if (id === "github") b.prepend(document.querySelector("header a.icon svg").cloneNode(true));
-    else b.prepend(el("strong", "G", "google"));
+    else {
+      // Official artwork from https://developers.google.com/static/identity/images/g-logo.png
+      const logo = new Image(20, 20);
+      logo.alt = "";
+      logo.src = "/google-g.png";
+      b.prepend(logo);
+    }
     providers.append(b);
   }
   if (providers.children.length) m.foot.append(providers);

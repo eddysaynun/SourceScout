@@ -209,10 +209,11 @@ body:has(#editor[open]) {
 }
 .providers button {
   flex: 1;
+  gap: 10px;
+  padding-inline: 12px;
 }
-.google {
-  color: var(--blue);
-  font: 700 18px system-ui;
+.providers img {
+  object-fit: contain;
 }
 @media (max-width: 600px) {
   #editor .sheet {
