@@ -3,46 +3,151 @@ import assert from "node:assert/strict";
 import worker from "./worker.js";
 import catalog from "./generated/index.json" with { type: "json" };
 const base = "https://sourcescout.heyedwardchen.com";
-const request = (path, body, extra = {}) => new Request(base + path, {
-  method: "POST", body: JSON.stringify(body), headers: {"content-type":"application/json",...extra},
-});
-const film = {q:"星际穿越",kind:"film",channels:["quark","baidu"]};
+const request = (path, body, extra = {}) =>
+  new Request(base + path, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "content-type": "application/json", ...extra },
+  });
+const film = { q: "星际穿越", kind: "film", channels: ["quark", "baidu"] };
 
-test("fallback searches without exposing credentials",async()=>{
-  const down = {ORIGIN:{fetch:async()=>{throw Error("offline");}}};
-  const health = await (await worker.fetch(new Request(base+"/health"),down)).json();
-  assert.equal(health.mode,"catalog");
-  assert.equal(health.revision,catalog.revision);
-  const first = catalog.index.film.split("\n",1)[0].split("\t");
-  const query = {...film,q:first[1],channels:[first[3]]};
-  const r = await worker.fetch(request("/search/stream",query),down);
+test("fallback searches without exposing credentials", async () => {
+  const down = {};
+  const health = await (await worker.fetch(new Request(base + "/health"), down)).json();
+  assert.equal(health.mode, "catalog");
+  assert.equal(health.revision, catalog.revision);
+  const first = catalog.index.film[0].content.split("\n", 1)[0].split("\t");
+  const query = { ...film, q: first[1], channels: [first[3]] };
+  const r = await worker.fetch(request("/search/stream", query), down);
   const text = await r.text();
-  assert.match(text,/event: start/);
+  assert.match(text, /event: start/);
   const result = JSON.parse(text.split("event: done\ndata: ")[1]);
   assert(result.items.length);
-  assert(result.items.every(i=>i.type===first[3] && !i.url.includes("?") && i.state==="link"));
-  assert.equal(result.verified_groups,0);
-  const os = await (await worker.fetch(request("/search",{kind:"software",q:"Debian"}),{})).json();
-  assert(os.items.some(v=>v.url.includes("debian.org")));
+  assert(result.items.every((i) => i.type === first[3] && !i.url.includes("?") && i.state === "link"));
+  assert.equal(result.verified_groups, 0);
+  const os = await (await worker.fetch(request("/search", { kind: "software", q: "Debian" }), {})).json();
+  assert(os.items.some((v) => v.url.includes("debian.org")));
 });
 
-test("reject local administration, oversized searches and cross-site requests",async()=>{
+test("reject administration, oversized searches and cross-site requests", async () => {
   const env = {};
-  for (const [req,status] of [
-    [new Request(base+"/discover",{method:"DELETE"}),405],
-    [request("/search",{...film,include_known:true}),400],
-    [request("/search",{...film,q:"x".repeat(5000)}),400],
-    [request("/search",film,{origin:"https://bad.example"}),403],
-  ]) assert.equal((await worker.fetch(req,env)).status,status);
-  assert.equal((await worker.fetch(request("/search",film),{SEARCHES:{limit:async()=>({success:false})}})).status,429);
+  for (const [req, status] of [
+    [new Request(base + "/discover", { method: "DELETE" }), 405],
+    [request("/search", { ...film, include_known: true }), 400],
+    [request("/search", { ...film, q: "x".repeat(5000) }), 400],
+    [request("/search", film, { origin: "https://bad.example" }), 403],
+  ])
+    assert.equal((await worker.fetch(req, env)).status, status);
+  assert.equal(
+    (await worker.fetch(request("/search", film), { SEARCHES: { limit: async () => ({ success: false }) } }))
+      .status,
+    429,
+  );
 });
 
-test("fixed upstream, no browser credentials or private health details",async()=>{
-  const env={ORIGIN:{fetch:async(url,init)=>{
-    assert.equal(url,"http://sourcescout-origin/health");
-    assert(!init.headers.cookie);
-    return Response.json({ok:true,database:{},reference_count:100});
-  }}};
-  const data=await (await worker.fetch(new Request(base+"/health",{headers:{cookie:"test"}}),env)).json();
-  assert.deepEqual(data,{ok:true,mode:"live",revision:catalog.revision,public:true});
+import { classify, queueChecks, reserve } from "./checks.js";
+import { parseFeed, saveResources, tick } from "./feeds.js";
+import { merge, share, now } from "./common.js";
+import { readFileSync } from "node:fs";
+
+test("reject unsupported channels, invalid kinds and deceptive hosts", async () => {
+  for (const extra of [{ channels: ["vpc"] }, { kind: ["film"] }, { kind: "__proto__" }])
+    assert.equal((await worker.fetch(request("/search", { ...film, ...extra }), {})).status, 400);
+  assert.equal(share("https://pan.quark.cn.evil.invalid/s/abcd"), undefined);
+  assert.equal(share("https://a@pan.quark.cn/s/abcd"), undefined);
+  assert.equal(share("https://pan.quark.cn/other"), undefined);
+  assert.equal(share("https://pan.quark.cn/s/abcd?tracking=9").url, "https://pan.quark.cn/s/abcd");
 });
+const html = `<div data-post="demo/18"><div class="tgme_widget_message_text js-message_text">名称：星际穿越<br/>
+  <a href="https://pan.quark.cn/s/example">link</a></div></div><div data-post="demo/19"></div>`;
+test("feed cursors include messages without links and preserve provenance", () => {
+  const { ids, items } = parseFeed("film", "demo", html);
+  assert.deepEqual(ids, [18, 19]);
+  assert.equal(items[0].title, film.q);
+  const rows = merge([...items, { ...items[0], sources: ["index:test"] }]);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].sources, ["tg:demo", "index:test"]);
+});
+test("only matching files can pass", () => {
+  const q = { ...film, aliases: [] };
+  const state = (name) => classify(q, { state: "listed", files: [{ name }] }).state;
+  assert.equal(state("Another.mp4"), "listed");
+  assert.equal(state(film.q + ".txt"), "listed");
+  assert.equal(state(film.q + ".mp4"), "file_match");
+});
+
+// Use the actual schema and SQL, without requiring credentials for the production database.
+const sqlite = await import("node:sqlite").catch(() => null);
+function database() {
+  const sql = new sqlite.DatabaseSync(":memory:");
+  sql.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  return {
+    prepare(text) {
+      const p = sql.prepare(text);
+      const stmt = (...params) => ({
+        bind: stmt,
+        first: async () => p.get(...params),
+        all: async () => ({ results: p.all(...params) }),
+        run: async () => p.run(...params),
+      });
+      return stmt();
+    },
+    batch: (arr) => Promise.all(arr.map((s) => s.all())),
+  };
+}
+test("stream, cache, live evidence, browser lease and expiry", { skip: !sqlite }, async (t) => {
+  const DB = database(),
+    pending = [];
+  const ctx = { waitUntil: (p) => pending.push(p) };
+  const env = {
+    DB,
+    BROWSER: {
+      quickAction: async () => Response.json({ result: [{ results: [{ text: "星际穿越.mkv" }] }] }),
+    },
+  };
+  const data = parseFeed("film", "demo", html);
+  await saveResources(DB, "film", data.items);
+  t.mock.method(globalThis, "fetch", async () => new Response(html));
+  const query = { ...film, verify: true };
+  const stream = await worker.fetch(request("/search/stream", query), env, ctx);
+  const text = await stream.text();
+  await Promise.all(pending);
+  const done = JSON.parse(text.split("event: done\ndata: ")[1]);
+  assert.equal(done.mode, "cloudflare");
+  assert.equal(done.unique_urls, 1);
+  assert.equal(done.pending, 1);
+  const read = async () => (await worker.fetch(request("/search/status", query), env, ctx)).json();
+  const fresh = await read();
+  assert.equal(fresh.cached, true);
+  assert.equal(fresh.verified_groups, 1);
+  assert.equal(fresh.pending, 0);
+  await DB.prepare("UPDATE evidence SET due=0").run();
+  assert.equal((await read()).verified_groups, 0);
+  await queueChecks(DB, data.items);
+  assert.equal(await reserve(env), undefined);
+  await DB.prepare("UPDATE jobs SET updated=0,value=32").run();
+  assert.equal(await reserve(env), undefined);
+  await DB.prepare("UPDATE cache SET until=0").run();
+  assert.equal((await worker.fetch(request("/search/status", query), env, ctx)).status, 404);
+});
+
+test(
+  "cloud cron persists cursor, rows, heartbeat and retries without duplicates",
+  { skip: !sqlite },
+  async (t) => {
+    const DB = database();
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () => new Response(html.replaceAll("demo/", catalog.feeds[0][1] + "/")),
+    );
+    const event = { scheduledTime: 60000 * catalog.feeds.length };
+    for (let i = 0; i < 2; i++) await tick(event, { DB });
+    const health = await (await worker.fetch(new Request(base + "/health"), { DB })).json();
+    assert.equal(health.storage, "D1");
+    assert(health.cron.at <= now());
+    assert.deepEqual(health.cron.failures, []);
+    assert.equal((await DB.prepare("SELECT latest FROM feeds").first()).latest, 19);
+    assert.equal((await DB.prepare("SELECT count(*) n FROM resources").first()).n, 1);
+  },
+);

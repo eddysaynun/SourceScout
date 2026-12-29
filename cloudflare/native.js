@@ -1,0 +1,205 @@
+import { catalog, checked, item, merge, norm, now, shares, terms } from "./common.js";
+import { applyChecks, drain, fileCheck, queueChecks, reserve, saveCheck } from "./checks.js";
+import { getJob, realtime, saveResources } from "./feeds.js";
+import { official } from "./providers.js";
+
+export async function info(db, path) {
+  if (path === "/health")
+    return {
+      ok: true,
+      mode: "cloudflare",
+      revision: catalog.revision,
+      public: true,
+      storage: "D1",
+      cron: await getJob(db, "cron", null),
+      channels: catalog.feeds.length,
+      catalog_channels: Object.fromEntries(
+        Object.keys(catalog.index).map((k) => [k, k === "film" ? shares : catalog.channels[k] || []]),
+      ),
+    };
+  if (path === "/quality") return getJob(db, "quality", {});
+  const hot = await db
+    .prepare(
+      `SELECT kind,title,sum(hits) count FROM heat WHERE day>=?
+    GROUP BY kind,term HAVING sum(hits)>=3 ORDER BY count DESC LIMIT 6`,
+    )
+    .bind(Math.floor(now() / 86400) - 6)
+    .all();
+  return { public: true, trending: hot.results, ready: await getJob(db, "ready", []) };
+}
+export function record(db, q) {
+  if (q.q.length > 80 || /[@:?=&]|\d{8}|https|token|password/i.test(q.q)) return;
+  return db
+    .prepare(`INSERT INTO heat VALUES(?,?,?,?,1) ON CONFLICT(day,kind,term) DO UPDATE SET hits=hits+1`)
+    .bind(Math.floor(now() / 86400), q.kind, norm(q.q), q.q)
+    .run();
+}
+const types = ["catalog", "model", "torrent", "pdf", "iso", "installer"];
+async function indexed(db, q) {
+  const keys = terms(q),
+    channels = q.channels.flatMap((c) => (c === "official" ? types : c));
+  const filter = (field) => keys.map(() => "instr(" + field + ",?)>0").join(" OR ");
+  const rows = await db.batch([
+    db
+      .prepare(
+        `SELECT item FROM resources WHERE kind=? AND channel IN (SELECT value FROM json_each(?))
+      AND (${filter("term")}) LIMIT 70`,
+      )
+      .bind(q.kind, JSON.stringify(channels), ...keys),
+    db
+      .prepare(`SELECT content FROM catalogs WHERE kind=? AND (${filter("content")}) LIMIT 16`)
+      .bind(q.kind, ...keys),
+  ]);
+  const out = rows[0].results.map((r) => JSON.parse(r.item));
+  for (const row of rows[1].results) {
+    for (const line of row.content.split("\n")) {
+      const [term, title, url, channel, source] = line.split("\t");
+      if (!keys.some((k) => term.includes(k)) || !q.channels.includes(channel)) continue;
+      const type =
+        channel !== "official"
+          ? channel
+          : source === "public:papers"
+            ? "pdf"
+            : q.kind === "model"
+              ? "model"
+              : "catalog";
+      out.push({
+        ...item(title, url, type, channel === "official" ? "metadata" : "link"),
+        sources: [source],
+      });
+      if (out.length >= 95) break;
+    }
+    if (out.length >= 95) break;
+  }
+  return merge(out).map((v) => (shares.includes(v.type) ? { ...v, state: "link" } : v));
+}
+
+function rank(v, scores) {
+  const score = Math.max(0, ...v.sources.map((n) => scores[n]?.score ?? 50));
+  return (
+    score +
+    (checked(v)
+      ? 300
+      : v.state === "listed"
+        ? 150
+        : ["expired", "blocked", "missing"].includes(v.state)
+          ? -200
+          : 0)
+  );
+}
+function summarize(q, items, sources, start, cached, pending = 0) {
+  const groups = new Set(items.map((v) => norm(v.title)));
+  return {
+    mode: "cloudflare",
+    query: q,
+    items,
+    sources,
+    cached,
+    pending,
+    ms: Date.now() - start,
+    raw: sources.reduce((n, s) => n + s.count, 0),
+    unique_urls: items.length,
+    groups: groups.size,
+    verified_groups: new Set(items.filter(checked).map((v) => norm(v.title))).size,
+  };
+}
+const cacheKey = (q) => JSON.stringify([q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
+export async function search(env, ctx, q, status, emit = () => {}) {
+  const start = Date.now(),
+    db = env.DB,
+    key = cacheKey(q);
+  const row = await db.prepare("SELECT body FROM cache WHERE id=? AND until>?").bind(key, now()).first();
+  if (row) {
+    const { items, sources, checking, until } = JSON.parse(row.body);
+    emit(
+      "start",
+      sources.map((s) => s.source),
+    );
+    for (const stat of sources) emit("source", { stat, items: [] });
+    const results = await applyChecks(db, q, items);
+    if (!status && q.verify && env.BROWSER) {
+      const stale = results.filter((v) => !v.checked_at && v.state === "link");
+      if (stale.length) ctx.waitUntil(queueChecks(db, stale));
+    }
+    const pending =
+      checking && until > now() && results.some((v) => v.url === checking && !v.checked_at) ? 1 : 0;
+    return summarize(q, results, sources, start, true, pending);
+  }
+  if (status) return null;
+  const jobs = { d1: () => indexed(db, q) };
+  if (q.channels.includes("official")) Object.assign(jobs, official(q));
+  if (q.channels.some((c) => shares.includes(c)) && ["film", "book", "software"].includes(q.kind))
+    jobs["pan:tg"] = () => realtime(q);
+  emit("start", Object.keys(jobs));
+  const sources = [],
+    results = [],
+    checks = [],
+    testing = new Set();
+  const scores = getJob(db, "quality", {}).catch(() => ({}));
+  await Promise.all(
+    Object.entries(jobs).map(async ([source, run]) => {
+      const begun = Date.now();
+      const stat = { source, count: 0 };
+      let items = [];
+      try {
+        const raw = (await run()).map((v) => ({ ...v, sources: v.sources || [source] }));
+        items = await applyChecks(db, q, merge(raw));
+        stat.count = items.length;
+        if (source === "pan:tg" && raw.length) ctx.waitUntil(saveResources(db, q.kind, raw));
+      } catch {
+        stat.error = "unavailable";
+      }
+      stat.ms = Date.now() - begun;
+      sources.push(stat);
+      results.push(...items);
+      emit("source", { stat, items });
+      if (!q.verify) return;
+      const candidates = items.filter(
+        (v) => !v.checked_at && ["model", "torrent", "pdf"].includes(v.type) && !testing.has(v.url),
+      );
+      for (const v of candidates.slice(0, 2)) {
+        if (testing.size >= 6) break;
+        testing.add(v.url);
+        checks.push(
+          (async () => {
+            const details = await fileCheck(v);
+            if (!details) return;
+            const update = await saveCheck(db, v, details);
+            results.push(update);
+            emit("checked", update);
+          })().catch(() => {}),
+        );
+      }
+    }),
+  );
+  await Promise.all(checks);
+  const quality = await scores;
+  const items = merge(results, 100).sort((a, b) => rank(b, quality) - rank(a, quality));
+  let checking;
+  if (q.verify && env.BROWSER) {
+    const queued = await queueChecks(db, items);
+    if (queued.length) {
+      const next = await reserve(env);
+      if (next) {
+        if (queued.some((v) => v.url === next.url)) checking = next.url;
+        ctx.waitUntil(drain(env, next));
+      }
+    }
+  }
+  // Cache candidate metadata separately. Evidence can change between two polls.
+  const raw = items.map(({ url, title, type, sources, size_bytes, reported_sha256 }) => ({
+    url,
+    title,
+    type,
+    sources,
+    state: shares.includes(type) ? "link" : "metadata",
+    size_bytes,
+    reported_sha256,
+  }));
+  const ttl = items.length ? 1800 : 120;
+  await db
+    .prepare("INSERT OR REPLACE INTO cache VALUES(?,?,?)")
+    .bind(key, JSON.stringify({ items: raw, sources, checking, until: now() + 25 }), now() + ttl)
+    .run();
+  return summarize(q, items, sources, start, false, checking ? 1 : 0);
+}

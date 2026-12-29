@@ -60,7 +60,7 @@ const suggestedAliases = {
   "obsproject/obs-studio": "obs",
 };
 const providerNames = {
-  local: "本地资源库",
+  d1: "云端资源库",
   cloud: "云端目录",
   "web:dizhu": "网页搜索",
   "pan:tg": "公开频道",
@@ -120,7 +120,7 @@ const status = {
   unchecked: ["未检测", ""],
 };
 const detailText = {
-  link: "该来源暂不支持有效性检测。",
+  link: "尚未确认链接内容。",
   file_match: "目录中的名称与文件类型匹配，未下载文件。",
   listed: "目录中有目标格式的文件，文件名或目录名未匹配搜索词，请核对内容。",
   manifest: "仓库列出了权重文件，未下载权重。",
@@ -179,21 +179,18 @@ $("options").onclick = () => settings($("settings").hidden);
 // An empty selection means all available channels. The category defaults
 // keep non-film queries on the existing official adapters unless opted in.
 const selected = new Set();
-let panConfigured = true,
-  catalogChannels = {};
+let catalogChannels = { film: ["quark", "baidu", "aliyun", "xunlei", "115", "uc"] };
 function channels() {
   return selected.size ? [...selected] : [...channelNames.keys()].filter(available);
 }
 function available(id) {
-  return (
-    panConfigured || !id || id === "official" || id === "quark" || !!catalogChannels[kind]?.includes(id)
-  );
+  return !id || id === "official" || !!catalogChannels[kind]?.includes(id);
 }
 function updateChannels() {
   for (const b of $("channels").children) {
     const id = b.dataset.id;
     b.disabled = !available(id);
-    b.title = b.disabled ? "需先配置 PanSou" : "";
+    b.title = b.disabled ? "当前分类暂不支持" : "";
     b.setAttribute("aria-pressed", String(id ? selected.has(id) : !selected.size));
   }
   flagOptions();
@@ -282,20 +279,14 @@ async function health() {
     const res = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(4000) });
     if (!res.ok) throw Error();
     const data = await res.json();
-    if (
-      panConfigured !== data.pansou_configured ||
-      JSON.stringify(catalogChannels) !== JSON.stringify(data.catalog_channels || {})
-    ) {
+    if (JSON.stringify(catalogChannels) !== JSON.stringify(data.catalog_channels || {})) {
       catalogChannels = data.catalog_channels || {};
-      panConfigured = data.pansou_configured;
       for (const id of selected) if (!available(id)) selected.delete(id);
       updateChannels();
     }
     label.textContent = data.mode === "catalog" ? "目录模式" : "服务在线";
     label.className = "ok";
-    label.title = data.mode === "catalog" ? "实时来源暂不可用，仅搜索公开目录" : data.pansou_configured
-      ? "已配置 PanSou"
-      : "未配置 PanSou，可使用本地索引、网页和官方来源";
+    label.title = data.mode === "catalog" ? "实时来源暂不可用，仅搜索公开目录" : "Cloudflare Workers · D1";
   } catch {
     label.textContent = "服务离线";
     label.className = "down";
@@ -725,7 +716,7 @@ async function stream(request, signal) {
   if (!response.ok)
     throw Error(
       response.status === 503
-        ? "所选来源需要配置 PanSou。"
+        ? "当前分类暂不支持所选来源。"
         : response.status === 429
           ? "服务繁忙，请稍后再试。"
           : "请检查关键词和别名长度。",

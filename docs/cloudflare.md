@@ -1,38 +1,36 @@
-# Cloudflare 部署
+# Cloudflare 部署与运维
 
-[公网首页](https://sourcescout.heyedwardchen.com/) · [运行状态](https://sourcescout.heyedwardchen.com/health)
+[公网首页](https://sourcescout.heyedwardchen.com/) · [健康检查](https://sourcescout.heyedwardchen.com/health)
 
-GitHub 的 main 分支推送触发生产构建，其他分支关闭预览。核对 /health 返回的 revision 与 git rev-parse --short=12 HEAD，可以确认公网实际运行的 Worker 版本。
+## 发布流程
 
-## 服务边界
+GitHub 仓库的 main 分支触发 Cloudflare Workers Builds。构建命令为 `npm test`，部署命令为 `npx wrangler deploy`。构建器用 Python 下载公开目录，打包过滤后的索引、频道配置和系统入口。部署配置见 [wrangler.jsonc](../wrangler.jsonc)。没有 Go 服务、PanSou、外部数据库或 Tunnel 运行依赖。
 
-公网 Worker 托管 web 目录，按固定路径转发搜索、进度、热榜和来源评分。VPC Service 只连接专用 Tunnel 对应的 127.0.0.1:18778。公网端不转发浏览器 Cookie、身份凭据、清空热榜或 include_known 查询。每个 IP 在单个边缘节点每分钟最多发起 15 次搜索、180 次读取。公网数据库独立于 18770 的本地数据库，浏览器主动搜索可能计入本站近 7 天热榜，公网展示至少出现 3 次的词。请勿在搜索框输入敏感信息。
-
-- `mode=live` 使用 Go、SQLite、独立 PanSou 和无账号浏览器。公开分享中的访问码可能随搜索结果返回。
-- `mode=catalog` 表示源站暂不可用，Worker 仍能查询发布时打包的公开目录和系统入口。离线目录只保留允许的域名和路径，不包含链接参数、片段、个人搜索记录或检测数据库。此模式没有实时检测和热榜。
-
-## 发布
-
-仓库根目录运行 `npm ci` 和 `npm test`，使用 Node 24 与 Python 3。Workers Builds 生产分支为 main，构建命令 `npm test`，部署命令 `npx wrangler deploy`。Wrangler 的 build.command 会运行 scripts/cloud_index.py。首次从干净仓库构建时下载公开目录，已有 .catalogs 时重用本地目录。若缺少任一大类则停止发布。手动刷新可先执行 `python3 scripts/sync_catalogs.py`，再执行 `npm run deploy`。Wrangler 发布只更新云端页面、目录和网关。Go、浏览器脚本等源站变更需单独更新。
-
-## 源站
-
-本机生产服务使用 .data/production 下的独立二进制、数据库、目录和隧道令牌，目录权限 0700。Mac 用户登录后，两个 LaunchAgent 维护服务和隧道。Docker 引擎运行时会恢复独立的 sourcescout-production 容器。关机、睡眠、注销、上游断网或 Docker 不可用会影响实时来源。云端目录随 Worker 发布更新，源站的频道和目录由后台任务单独更新。
-
-仅在生产容器不存在时执行以下命令。
+生产 D1 名为 `sourcescout`，通过 `DB` 绑定。首次创建独立环境时需替换数据库 ID、域名与 Worker 名，先在目标账号执行建表，再发布 Worker。以下语句只创建缺失的表和索引。
 
 ```sh
-PAN_PERSIST=1 PAN_NAME=sourcescout-production PAN_PORT=18889 ./scripts/pansou.sh
+npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 ```
 
-源站升级时，在项目根目录测试并替换二进制。保留数据库和令牌。
+检查 `/health` 的 `revision` 与线上提交哈希前 12 位是否相同，确认 `mode=cloudflare`、`storage=D1`，并观察 `cron.at` 的 Unix 秒数是否持续更新。`mode=catalog` 表示降级到 Worker 包内的公开目录，此时没有实时检测。若发布需要回退，选择同样使用 D1 的版本，保留现有数据表。
 
-```sh
-go test -race ./...
-go build -o .data/production/sourcescout.new . &&
-  mv .data/production/sourcescout.new .data/production/sourcescout &&
-  launchctl kickstart -k "gui/$(id -u)/com.heyedwardchen.sourcescout.origin"
-curl -fsS https://sourcescout.heyedwardchen.com/health
+## 采集与检测
+
+每分钟轮转一个公开频道，按消息编号保存增量进度。每三分钟另回溯一个频道，每个频道最多回溯 12 页。每 15 分钟轮转一项公开目录的近期条目。每次发布后，定时任务每轮最多同步 8 个完整目录分块至 D1。部分公开来源可能限流、改版或无结果。
+
+查询按链接合并，优先展示有证据的条目。热榜只统计带网页标记的短查询，近七天内至少出现三次才公开。搜索快照保留 30 分钟，空结果保留 2 分钟。检测记录单独更新，常规结果有效 6 小时，无法确认保留 30 分钟，明确失效保留 24 小时。过期证据不再算通过。新查询会触发按需复检，定时任务也会抽样复检。
+
+Browser Run 只对允许的网盘域名执行匿名检测。项目每天最多尝试 26 次浏览器检测，前 6 次可用于预检测，优先处理搜索请求。配额按 UTC 日期记录，实际可用次数受页面耗时与账号共享用量影响。没有登录态，无法保证进入子目录或打开受限分享。普通 HTTP 检测独立执行。详见 [Browser Run 计费](https://developers.cloudflare.com/browser-run/pricing/)、[D1 计费](https://developers.cloudflare.com/d1/platform/pricing/)和 [Workers 限制](https://developers.cloudflare.com/workers/platform/limits/)。
+
+## 排查
+
+D1 控制台可用下列查询观察进度。检查 `feeds.error` 和 `jobs` 中的 `cron`、`build`。导出诊断时避免包含查询词、分享地址、访问码或环境凭据。
+
+```sql
+SELECT id, value, updated FROM jobs WHERE id IN ('cron','build') OR id LIKE 'browser-%';
+SELECT kind, count(*) AS resources FROM resources GROUP BY kind;
+SELECT state, count(*) AS fresh FROM evidence WHERE due > unixepoch() GROUP BY state;
+SELECT name, latest, oldest, pages, synced, error FROM feeds ORDER BY attempted DESC;
 ```
 
-隧道任务名称为 com.heyedwardchen.sourcescout.tunnel。排查时检查 .data/production/origin.log 和 tunnel.log。避免发布日志、数据库、分享码、OAuth 凭据和隧道令牌。不要将 VPC 指向本机个人服务或 Docker 管理接口。
+生产构建不提交数据库、采集内容、缓存、日志或凭据。每个边缘节点对单 IP 每分钟限制 15 次搜索与 180 次读取。定时任务每日清理过期快照、旧热度统计、超过一天的排队任务、超过 90 天的资源及过期超过 30 天的检测记录。

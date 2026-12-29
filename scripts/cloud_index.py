@@ -67,7 +67,23 @@ def build():
     if not commit:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     revision = commit[:12] if re.fullmatch("[a-f0-9]{40}", commit) else "local"
-    payload = dict(revision=revision, index={k: "\n".join(v) for k, v in data.items()}, systems=systems,
+    feeds = re.findall(r"(film|book|software|model|paper):([A-Za-z0-9_]+)",
+                       (ROOT / "collector.go").read_text().split("var channelName")[0])
+    hosts = dict(HOSTS)
+    for key, values in re.findall(r'"(\w+)":\s*\{([^}]+)\}', (ROOT / "channels.go").read_text().split("func validPanType")[0]):
+        for host in re.findall(r'"([^"]+)"', values):
+            hosts[host] = key
+    blocks = {}
+    for kind, lines in data.items():
+        by_source = {}
+        for line in lines:
+            by_source.setdefault(line.rsplit("\t", 1)[1], []).append(line)
+        blocks[kind] = [
+            dict(source=source, part=n//50, content="\n".join(rows[n:n+50]))
+            for source, rows in by_source.items() for n in range(0, len(rows), 50)
+        ]
+    payload = dict(feeds=feeds, hosts=hosts, public=PUBLIC, repos=SOURCES,
+                   revision=revision, index=blocks, systems=systems,
                    channels={k: sorted(v) for k, v in channels.items()}, counts=counts)
     (output / "index.json").write_text(json.dumps(payload, ensure_ascii=False))
     print("Cloud catalog entries", counts)

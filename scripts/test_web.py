@@ -29,7 +29,7 @@ class Fixture(SimpleHTTPRequestHandler):
             return super().do_GET()
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b'{"pansou_configured": true}')
+        self.wfile.write(b'{"mode":"cloudflare","catalog_channels":{"film":["quark","baidu","aliyun","xunlei","115","uc"]}}')
 
     def do_POST(self):
         def send(event, data):
