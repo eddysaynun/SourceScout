@@ -344,7 +344,8 @@ function dimensions(v) {
   }
   let total = v.size_bytes || 0;
   const sizes = main.map((f) => sizeBytes(f.size));
-  if (sizes.length && sizes.every((n) => n > 0)) total = sizes.reduce((a, b) => a + b, 0);
+  // A manifest can have many more shards than its ten-file preview.
+  if (!total && sizes.length && sizes.every((n) => n > 0)) total = sizes.reduce((a, b) => a + b, 0);
   const size = bytes(total);
   const range = !total
     ? "unknown"

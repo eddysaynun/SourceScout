@@ -61,6 +61,16 @@ class Fixture(SimpleHTTPRequestHandler):
             return
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if self.server.query["kind"] == "model":
+            stat = dict(source="modelscope", count=1)
+            model = dict(title="Example/Model", type="model", state="manifest", method="http",
+                         url="https://modelscope.cn/models/Example/Model", sources=["modelscope"],
+                         files=[dict(name=f"part-{i}.safetensors", size=str(1 << 30)) for i in range(10)],
+                         size_bytes=12 * (1 << 30))
+            send("start", ["modelscope"])
+            send("source", dict(stat=stat, items=[model]))
+            send("done", dict(items=[model], sources=[stat], ms=340, pending=0, verified_groups=1))
+            return
         candidates = [
             dict(title="Example", type="quark", sources=["pan:tg"], state="unchecked",
                  url=f"https://pan.quark.cn/s/sample{i}")
@@ -206,6 +216,12 @@ class WebTest(unittest.TestCase):
             for width in (320,375,414,768,1360):
                 page.set_viewport_size({"width":width,"height":850})
                 self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+            page.fill("#q", "")
+            page.click("#kinds [data-id=model]")
+            page.fill("#q", "Example/Model")
+            page.click(".submit")
+            expect(rows).to_have_count(1)
+            expect(rows.first).to_contain_text("12 GB")
             browser.close()
 
 

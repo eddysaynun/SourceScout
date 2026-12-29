@@ -1,6 +1,6 @@
 # SourceScout
 
-[在线搜索](https://sourcescout.heyedwardchen.com/) · [服务状态](https://sourcescout.heyedwardchen.com/health) · [部署与运维](docs/cloudflare.md)
+[在线搜索](https://sourcescout.heyedwardchen.com/) · [服务状态](https://sourcescout.heyedwardchen.com/health) · [部署与运维](docs/cloudflare.md) · [网盘检测实测](docs/http-checks.md)
 
 SourceScout 聚合影视、图书、软件与操作系统、论文和 AI 模型。网页按来源逐步显示搜索结果，可按网盘、格式、大小和检测状态筛选。
 
