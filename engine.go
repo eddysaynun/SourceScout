@@ -68,12 +68,13 @@ type Result struct {
 }
 type fetcher func(context.Context, Query) ([]Item, error)
 type Engine struct {
-	client  *http.Client
-	pan     string
-	known   []Item
-	browser chan struct{}
-	slots   chan struct{}
-	python  string
+	client   *http.Client
+	pan      string
+	known    []Item
+	catalogs catalogs
+	browser  chan struct{}
+	slots    chan struct{}
+	python   string
 }
 
 func norm(s string) string {
@@ -174,11 +175,19 @@ func (e *Engine) providers(q Query) map[string]fetcher {
 		case "model":
 			p["huggingface"] = e.hf
 			p["modelscope"] = e.ms
+			if ollamaFamily(q.Q) != "" {
+				p["ollama"] = e.ollama
+			}
 		case "linux":
 			p["ubuntu"] = e.ubuntu
 		}
 	}
 	types := q.panTypes()
+	if len(types) > 0 {
+		for name, records := range e.catalogs[q.Kind] {
+			p[name] = catalogSearch(records)
+		}
+	}
 	if len(types) > 0 && e.pan != "" {
 		p["pan:tg"] = e.pansou("tg")
 		p["pan:plugin"] = e.pansou("plugin")
@@ -205,10 +214,16 @@ func merge(in []Item) []Item {
 		if v.URL == "" {
 			continue
 		}
-		if i, ok := seen[v.URL]; ok {
+		key, code := driveIdentity(v)
+		if i, ok := seen[key]; ok {
+			if code {
+				if _, has := driveIdentity(out[i]); !has {
+					out[i].URL = v.URL
+				}
+			}
 			out[i].Sources = append(out[i].Sources, v.Sources...)
 		} else {
-			seen[v.URL] = len(out)
+			seen[key] = len(out)
 			out = append(out, v)
 		}
 	}
@@ -351,8 +366,9 @@ func rank(r *Result) {
 func (e *Engine) routes() http.Handler {
 	mux := http.NewServeMux()
 	serveUI(mux)
+	catalogChannels := e.catalogs.channels()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, map[string]any{"ok": true, "pansou_configured": e.pan != "", "reference_count": len(e.known)})
+		respond(w, map[string]any{"ok": true, "pansou_configured": e.pan != "", "catalog_channels": catalogChannels, "reference_count": len(e.known)})
 	})
 	searchHandler := func(w http.ResponseWriter, r *http.Request) {
 		// Browser-facing loopback service: accept JSON only. No CORS.

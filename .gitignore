@@ -8,3 +8,6 @@ __pycache__/
 reports/
 testdata/reference.json
 .env*
+
+# Generated public catalog metadata and share URLs
+.catalogs/

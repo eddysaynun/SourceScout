@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"sort"
+	"strings"
 )
 
 //go:embed web
@@ -60,6 +61,37 @@ func (e *Engine) stream(ctx context.Context, w http.ResponseWriter, q Query, pro
 	send("done", r)
 }
 
+// Take one result per distinct index, plugin or channel before taking
+// another from the same origin. Keep history-only samples at the end.
+func diversify(queue []driveJob, items []Item) []driveJob {
+	counts := map[string]int{}
+	order := map[int]int{}
+	for _, job := range queue {
+		v := items[job.ID]
+		origin := ""
+		for _, src := range v.Sources {
+			if !strings.HasPrefix(src, "pan:") {
+				origin = src
+				break
+			}
+		}
+		order[job.ID] = counts[origin]
+		counts[origin]++
+	}
+	sort.SliceStable(queue, func(i, j int) bool {
+		a, b := items[queue[i].ID], items[queue[j].ID]
+		if referenceOnly(a) != referenceOnly(b) {
+			return !referenceOnly(a)
+		}
+		ai, bi := order[queue[i].ID], order[queue[j].ID]
+		if ai != bi {
+			return ai < bi
+		}
+		return len(a.Sources) > len(b.Sources)
+	})
+	return queue
+}
+
 // Round-robin over drives so a large batch from one site cannot consume
 // the entire verification budget. ID is the index in the deduplicated slice.
 func driveJobs(items []Item) []driveJob {
@@ -78,6 +110,9 @@ func driveJobs(items []Item) []driveJob {
 			types = append(types, v.Type)
 		}
 		queues[v.Type] = append(queues[v.Type], driveJob{i, v.Type, target})
+	}
+	for typ, queue := range queues {
+		queues[typ] = diversify(queue, items)
 	}
 	var jobs []driveJob
 	for round := 0; round < 16; round++ {

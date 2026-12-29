@@ -59,8 +59,8 @@ func TestMultiChannelSearch(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"code":0,"data":{"merged_by_type":{
    "quark":[{"url":"https://pan.quark.cn/s/abcDEF"}],
-   "baidu":[{"url":"http://pan.baidu.com/s/abc","password":"ABCD"},{"url":"https://pan.baidu.com.invalid/s/abc"}],
-   "115":[{"url":"https://115cdn.com/s/abc?password=test"}]}}}`)
+   "baidu":[{"note":"test","url":"http://pan.baidu.com/s/abc","password":"ABCD"},{"url":"https://pan.baidu.com.invalid/s/abc"}],
+   "115":[{"note":"test","url":"https://115cdn.com/s/abc?password=test"}]}}}`)
 	}))
 	defer srv.Close()
 	e := Engine{client: srv.Client(), pan: srv.URL}
@@ -98,6 +98,8 @@ func TestModelFamily(t *testing.T) {
 	e := Engine{client: &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
 		code, body := 200, ""
 		switch r.URL.Path {
+		case "/library/qwen3.5/tags", "/library/qwen3.5-4b/tags":
+			code = 404
 		case "/api/models/Qwen/Qwen3.5":
 			code = 401
 		case "/api/v1/models/Qwen/Qwen3.5":

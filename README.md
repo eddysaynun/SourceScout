@@ -19,7 +19,7 @@ curl -N http://127.0.0.1:18770/search/stream -H 'Content-Type: application/json'
   -d '{"kind":"book","q":"动手学深度学习","verify":true}'
 ```
 
-[测试词与验收目标](testdata/cases.json)
+[测试词与验收目标](testdata/cases.json) · [扩源调研与前后对比](docs/coverage.md)
 
 Go 标准库负责 HTTP 服务、并发检索、去重、排序及直链探测。Python Playwright 子进程仅在需要检查网盘目录时启动，用无账号的临时浏览器读取目录。Go 适合这类并发等待上游、需要超时与取消的服务。现有浏览器自动化直接复用 Python。当前数据不能证明某门语言绝对最快。CPU 微基准和联网搜索分开测量。
 
@@ -36,9 +36,14 @@ Go 标准库负责 HTTP 服务、并发检索、去重、排序及直链探测�
 # 终端二。若本机已安装 Playwright，可直接用 python3
 python3 -m venv .venv
 .venv/bin/python -m pip install playwright==1.52.0
+python3 scripts/sync_catalogs.py   # 可选，仅同步公开标题和链接
 go build -o .server .
 ./.server -python .venv/bin/python -pansou http://127.0.0.1:18888
 ```
+
+默认加载 `.catalogs/` 内已同步的本地目录。同步按仓库原子替换，失败时保留旧版。需要刷新时重新运行同步脚本并重启 Go 服务。传 `-catalogs ""` 可禁用。脚本不需要 GitHub 账号，不会下载目标文件。索引可能含公开分享码，请勿提交到仓库。
+
+已有旧版 PanSou 容器的情况下，重新运行脚本前需先停止旧容器。脚本默认启用 17 个插件和 29 个频道。可用 `PAN_CHANNELS` 和 `PAN_PLUGINS` 传逗号分隔的名单覆盖，用 `PAN_NAME` 和 `PAN_PORT` 隔离测试实例。图书和软件使用各自的频道名单。通过 `/api/health` 检查实际加载数。模型、图书等类别默认查询官网与目录，需要查询网盘时请在调节面板勾选网盘。
 
 若有私有历史分享清单，可另加 `-reference testdata/reference.json`，格式为 `[{"title":"片名","ids":["分享ID"]}]`。历史 ID、reports/ 和 .server 仅在本地保留。
 
@@ -71,12 +76,12 @@ curl -sS http://127.0.0.1:18770/search -H 'Content-Type: application/json' \
 
 | kind | 适配器 | 范围 |
 |---|---|---|
-| film | PanSou 频道、插件、一个公开站点搜索，另可查 Wikidata | 选中 official 时查询 Wikidata。使用内置的频道和插件配置，未接通用商业搜索 API |
+| film | PanSou 频道和插件、三个本地目录、网页搜索及 Wikidata | 选中 official 时查询 Wikidata。使用内置的频道和插件配置，未接通用商业搜索 API |
 | book | Open Library、中文维基文库、动手学深度学习官网 | 书目和阅读页按规范化题名匹配。作者站适配器只覆盖该教材 |
 | software | GitHub Releases、Homebrew Cask | 支持仓库全名或名称检索。GitHub 至多 6 个安装包，探测限制为配置的可信主机 |
 | linux | Ubuntu 发布目录 | 如 Ubuntu 24.04 desktop，取 amd64 种子，不连入 BT 网络 |
 | paper | OpenAlex、Crossref、arXiv | 标题匹配，保留不同 DOI；从标准 arXiv DOI 推导 PDF 并探测。基准另核对论文编号 |
-| model | Hugging Face、ModelScope | 可搜模型名、系列或 org/model。精确查询返回 401 或 404 时按组织和系列检索，每站最多 6 个候选。只查权重清单 |
+| model | Hugging Face、ModelScope、Ollama | 前两站精确查询返回 401 或 404 时按组织和系列检索，每站最多 6 个候选。Ollama 按模型系列列出最多 8 个规模标签，仅查清单 |
 
 ### 证据与限制
 
@@ -96,6 +101,8 @@ go test -race ./...
 go vet ./...
 python3 scripts/test_web.py  # 离线浏览器测试，需要 Playwright 和 Chrome
 python3 scripts/test_drives.py  # 离线分享页解析测试
+python3 scripts/test_catalogs.py  # 离线目录解析测试
+python3 scripts/coverage.py  # 联网复测六盘和模型库，只输出统计
 go test -run '^$' -bench=. -benchmem
 
 python3 scripts/check_drives.py  # 联网测试五家网盘，仅输出统计，不保存链接或提取码

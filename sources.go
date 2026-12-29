@@ -82,12 +82,16 @@ func (e *Engine) request(ctx context.Context, method, u string, body, out any) e
 func (e *Engine) pansou(src string) fetcher {
 	return func(ctx context.Context, q Query) ([]Item, error) {
 		types := q.panTypes()
+		if q.Kind == "model" && pathID.MatchString(q.Q) {
+			_, name, _ := strings.Cut(q.Q, "/")
+			q.Q = name
+		}
 		body := map[string]any{"kw": q.Q, "src": src, "cloud_types": types, "res": "merge", "conc": 4}
 		if src == "tg" && q.Kind == "book" {
-			body["channels"] = []string{"BooksRealm", "douerpan", "xuexiziliaobaibaoku"}
+			body["channels"] = []string{"BooksRealm", "douerpan", "xuexiziliaobaibaoku", "ideahub_ml", "txtyzy", "quarkfree", "tgsearchers7", "kkwpzy", "quark_res", "yunpanx"}
 		}
 		if src == "tg" && q.Kind == "software" {
-			body["channels"] = []string{"ruanjianfenxiang77", "tgsearchers7"}
+			body["channels"] = []string{"ruanjianfenxiang77", "tgsearchers7", "wangpan_HD", "kkwpzy", "quarkfree", "quark_res", "yunpanx", "Q66Share", "gotopan"}
 		}
 		type entry struct{ URL, Note, Source, Password string }
 		type payload struct {
@@ -118,17 +122,17 @@ func (e *Engine) pansou(src string) fetcher {
 					if link == "" {
 						continue
 					}
-					state := "link"
-					if browserDrive(typ) {
-						state = "unchecked"
+					title := driveTitle(q, v.Note)
+					if title == "" {
+						continue
 					}
-					it := item(v.Note, link, typ, state)
+					it := driveItem(title, link, typ)
 					if v.Source != "" {
 						it.Sources = []string{v.Source}
 					}
 					out = append(out, it)
 					count++
-					if count >= 40 {
+					if count >= 160 {
 						break
 					}
 				}

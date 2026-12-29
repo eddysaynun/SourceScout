@@ -62,6 +62,10 @@ const providerNames = {
   "web:dizhu": "网页搜索",
   "pan:tg": "公开频道",
   "pan:plugin": "网盘插件",
+  "index:scenlinx": "Pan Resources",
+  "index:acoooder": "AliyunPanShare",
+  "index:leobba": "Quark Share",
+  ollama: "Ollama",
   github: "GitHub",
   homebrew: "Homebrew",
   d2l: "动手学深度学习",
@@ -161,12 +165,15 @@ $("options").onclick = () => settings($("settings").hidden);
 // An empty selection means all available channels. The category defaults
 // keep non-film queries on the existing official adapters unless opted in.
 const selected = new Set();
-let panConfigured = true;
+let panConfigured = true,
+  catalogChannels = {};
 function channels() {
   return selected.size ? [...selected] : [...channelNames.keys()].filter(available);
 }
 function available(id) {
-  return panConfigured || !id || id === "official" || id === "quark";
+  return (
+    panConfigured || !id || id === "official" || id === "quark" || !!catalogChannels[kind]?.includes(id)
+  );
 }
 function updateChannels() {
   for (const b of $("channels").children) {
@@ -261,14 +268,20 @@ async function health() {
     const res = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(4000) });
     if (!res.ok) throw Error();
     const data = await res.json();
-    if (panConfigured !== data.pansou_configured) {
+    if (
+      panConfigured !== data.pansou_configured ||
+      JSON.stringify(catalogChannels) !== JSON.stringify(data.catalog_channels || {})
+    ) {
+      catalogChannels = data.catalog_channels || {};
       panConfigured = data.pansou_configured;
       for (const id of selected) if (!available(id)) selected.delete(id);
       updateChannels();
     }
     label.textContent = "服务在线";
     label.className = "ok";
-    label.title = data.pansou_configured ? "已配置 PanSou" : "未配置 PanSou，仅使用网页与官方数据源";
+    label.title = data.pansou_configured
+      ? "已配置 PanSou"
+      : "未配置 PanSou，可使用本地索引、网页和官方来源";
   } catch {
     label.textContent = "服务离线";
     label.className = "down";
@@ -459,7 +472,14 @@ function render() {
   let visible = 0,
     pending = 0,
     unavailable = 0;
-  for (const v of rows.values()) {
+  // During a large stream, show the first confirmed matches above the
+  // backlog. Once complete, preserve the server's mirror-aware ranking.
+  const items = [...rows.values()];
+  if (current && started.verify) {
+    const order = (v) => (statusGroup(v.state) === "pass" ? 0 : v.state === "unchecked" ? 2 : 1);
+    items.sort((a, b) => order(a) - order(b));
+  }
+  for (const v of items) {
     if (current && started.verify && v.state === "unchecked" && !v.reason) {
       pending++;
       continue;
@@ -550,6 +570,7 @@ $("stop").onclick = () => {
   $("progress").textContent = "已停止";
   render();
 };
+let nextRender;
 function receive(type, data) {
   if (type === "start") stats = new Map(data.map((name) => [name, null]));
   if (type === "source") {
@@ -568,6 +589,8 @@ function receive(type, data) {
     const listed = data.items.filter((v) => v.state === "listed" || v.state === "share_open").length;
     if (started.verify && data.verified_groups) summary.push(data.verified_groups + " 组通过检测");
     if (listed) summary.push(listed + " 个目录可读");
+    const unchecked = data.items.filter((v) => v.state === "unchecked").length;
+    if (started.verify && unchecked) summary.push(unchecked + " 条未检测");
     if (!summary.length) summary.push("搜索完成");
     summary.push(data.ms < 100 ? "不到 0.1 秒" : (data.ms / 1000).toFixed(1) + " 秒");
     $("progress").textContent = summary.join(" · ");
@@ -578,7 +601,16 @@ function receive(type, data) {
       $("sources").open = true;
     }
   }
-  render();
+  if (type === "done") {
+    cancelAnimationFrame(nextRender);
+    nextRender = undefined;
+    render();
+  } else if (!nextRender) {
+    nextRender = requestAnimationFrame(() => {
+      nextRender = undefined;
+      render();
+    });
+  }
 }
 async function stream(request, signal) {
   const response = await fetch("/search/stream", {

@@ -16,8 +16,14 @@ func main() {
 	pan := flag.String("pansou", os.Getenv("PANSOU_URL"), "optional trusted PanSou endpoint")
 	known := flag.String("reference", "", "optional known Quark links JSON")
 	python := flag.String("python", "python3", "Playwright Python executable")
+	index := flag.String("catalogs", ".catalogs", "local share index directory, empty disables")
 	flag.Parse()
 	e := &Engine{client: &http.Client{Timeout: 16 * time.Second}, pan: strings.TrimRight(*pan, "/"), browser: make(chan struct{}, 1), slots: make(chan struct{}, 8), python: *python}
+	catalogs, err := loadCatalogs(*index)
+	if err != nil {
+		log.Printf("catalogs: %v", err)
+	}
+	e.catalogs = catalogs
 	if *known != "" {
 		b, err := os.ReadFile(*known)
 		if err != nil {

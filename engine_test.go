@@ -76,7 +76,7 @@ func TestFanout(t *testing.T) {
 }
 func TestPan(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"code":0,"data":{"merged_by_type":{"quark":[{"url":"https://pan.quark.cn/s/abcDEF?foo=2","source":"tg:x"},{"url":"https://example.org/s/abcDEF"}]}}}`)
+		fmt.Fprint(w, `{"code":0,"data":{"merged_by_type":{"quark":[{"url":"https://pan.quark.cn/s/abcDEF?foo=2","source":"tg:x","note":"foo"},{"url":"https://example.org/s/abcDEF"}]}}}`)
 	}))
 	defer s.Close()
 	e := Engine{client: s.Client(), pan: s.URL}

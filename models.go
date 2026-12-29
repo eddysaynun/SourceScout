@@ -115,3 +115,96 @@ func (e *Engine) msSearch(ctx context.Context, owner, name string) ([]string, er
 	}
 	return ids, nil
 }
+
+// Ollama lists the variants of a model family at a single public path.
+// Use the public library for discovery, then check registry manifests only.
+var libraryTag = regexp.MustCompile(`href="/library/([a-z0-9][a-z0-9_.-]*):([a-z0-9][a-z0-9_.-]*)"`)
+var modelScale = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?[bm]$`)
+
+func ollamaFamily(input string) string {
+	name := strings.ToLower(input)
+	if owner, repo, ok := strings.Cut(name, "/"); ok {
+		// Don't silently substitute the original family for a user's fork.
+		if !strings.HasPrefix(repo, owner) || !pathID.MatchString(input) {
+			return ""
+		}
+		name = repo
+	}
+	if !modelName.MatchString(name) {
+		return ""
+	}
+	return name
+}
+
+func (e *Engine) ollama(ctx context.Context, q Query) ([]Item, error) {
+	family := ollamaFamily(q.Q)
+	if family == "" {
+		return nil, nil
+	}
+	base := "https://ollama.com/library/" + family
+	var page string
+	if err := e.read(ctx, base+"/tags", nil, &page); err != nil {
+		if err == upstreamStatus(404) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var items []Item
+	seen := map[string]bool{}
+	for _, match := range libraryTag.FindAllStringSubmatch(page, -1) {
+		tag := match[2]
+		if match[1] != family || !modelScale.MatchString(tag) || seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		items = append(items, item(family+":"+tag, base+":"+tag, "model", "metadata"))
+		if len(items) == 8 {
+			break
+		}
+	}
+	if len(items) == 0 && strings.Contains(page, `href="/library/`+family+`:latest"`) {
+		items = append(items, item(family+":latest", base+":latest", "model", "metadata"))
+	}
+	if !q.Verify {
+		return items, nil
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 3)
+	for i := range items {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				return
+			}
+			_, tag, _ := strings.Cut(items[i].Title, ":")
+			var manifest struct {
+				Layers []struct {
+					MediaType, From string
+					Size            int64
+				}
+			}
+			if e.read(ctx, "https://registry.ollama.ai/v2/library/"+family+"/manifests/"+tag, nil, &manifest) != nil {
+				return
+			}
+			for _, layer := range manifest.Layers {
+				if layer.Size <= 0 || (layer.MediaType != "application/vnd.ollama.image.model" && layer.MediaType != "application/vnd.ollama.image.projector") {
+					continue
+				}
+				if layer.MediaType == "application/vnd.ollama.image.model" {
+					items[i].State = "manifest"
+				}
+				name := layer.From
+				if name == "" {
+					name = strings.TrimPrefix(layer.MediaType, "application/vnd.ollama.image.")
+				}
+				items[i].Files = append(items[i].Files, File{Name: name, Size: fmt.Sprint(layer.Size)})
+			}
+		}()
+	}
+	wg.Wait()
+	return items, nil
+}
