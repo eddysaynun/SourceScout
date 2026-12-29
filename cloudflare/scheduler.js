@@ -153,7 +153,12 @@ async function checkOne(db, v, allowBrowser) {
       .bind("pause:" + target.type, String(now() + 600), now())
       .run();
   }
-  await saveCheck(db, { url: v.url, sources: [v.source] }, details, recordHTTP(db, target.type, details));
+  const updated = await saveCheck(
+    db,
+    { url: v.url, sources: [v.source] },
+    details,
+    recordHTTP(db, target.type, details),
+  );
   // Only unresolved dynamic pages merit a browser. No challenge retries.
   const fallback =
     allowBrowser &&
@@ -169,9 +174,10 @@ async function checkOne(db, v, allowBrowser) {
   } else {
     await db.prepare("DELETE FROM queue WHERE url=? AND lease=?").bind(v.url, v.lease).run();
   }
+  return updated;
 }
 
-async function run(env, rows) {
+async function run(env, rows, onCheck) {
   const queue = rows.slice();
   await Promise.all(
     Array.from({ length: Math.min(3, queue.length) }, async () => {
@@ -180,7 +186,8 @@ async function run(env, rows) {
         // The second wave can take up to another 8.5 seconds.
         if (job.lease - now() < 9) return;
         try {
-          await checkOne(env.DB, job, !!env.BROWSER);
+          const update = await checkOne(env.DB, job, !!env.BROWSER);
+          if (update) onCheck?.(update);
         } catch {
           console.warn("Could not store drive evidence");
         }
@@ -191,7 +198,7 @@ async function run(env, rows) {
 
 // Foreground jobs lease only the current query's URLs. Atomic upserts protect
 // against two simultaneous searches for the same entry across edge locations.
-export async function schedule(env, ctx, items) {
+export async function schedule(env, ctx, items, onCheck) {
   if (!items.some((v) => !v.checked_at && !v.checking && Object.hasOwn(requestCost, v.type))) return 0;
   const t = now(),
     db = env.DB;
@@ -219,7 +226,7 @@ export async function schedule(env, ctx, items) {
       .run();
     return 0;
   }
-  ctx.waitUntil(run(env, rows));
+  ctx.waitUntil(run(env, rows, onCheck));
   return rows.length;
 }
 

@@ -2,9 +2,12 @@ import { picks } from "../web/picks.js";
 import { parseTarget } from "./drives.js";
 import { indexed } from "./index.js";
 import { catalog, checked, merge, norm, now, shares } from "./common.js";
-import { applyChecks, fileCheck, saveCheck } from "./checks.js";
+import { applyChecks, classify, fileCheck, saveCheck } from "./checks.js";
 import { getJob, realtime, saveResources } from "./feeds.js";
 import { schedule, usage } from "./scheduler.js";
+import { ranked } from "./relevance.js";
+import { media } from "./media.js";
+import { mediaSources, externalDrives } from "../web/links.js";
 import { official } from "./providers.js";
 
 // Low-volume traffic can rank public suggestions immediately, without
@@ -15,9 +18,29 @@ for (const [section, titles] of Object.entries(picks)) {
   for (const title of titles) publicTitles.set(kind + ":" + norm(title), title);
 }
 const publicTerms = JSON.stringify([...publicTitles.keys()]);
-const catalogChannels = Object.fromEntries(
-  Object.keys(catalog.index).map((k) => [k, k === "film" ? shares : catalog.channels[k] || []]),
-);
+// A paste is supported even if a channel has no indexed shares. Only offer
+// international drive filters when the coverage roll-up has seen that drive
+// for this category. Do not scan the resource table during discovery.
+async function catalogChannels(db) {
+  const coverage = await getJob(db, "coverage", {});
+  return Object.fromEntries(
+    Object.keys(catalog.index).map((kind) => {
+      if (kind === "media") return [kind, Object.keys(mediaSources)];
+      const types = new Set(
+        kind === "film"
+          ? shares.filter((id) => !Object.hasOwn(externalDrives, id))
+          : catalog.channels[kind] || [],
+      );
+      for (const [section, feed] of catalog.feeds) {
+        if (section !== kind) continue;
+        for (const id of Object.keys(coverage[feed] || {})) {
+          if (shares.includes(id) && coverage[feed][id] > 0) types.add(id);
+        }
+      }
+      return [kind, [...types]];
+    }),
+  );
+}
 
 export async function info(db, path) {
   if (path === "/health")
@@ -30,7 +53,8 @@ export async function info(db, path) {
       cron: await getJob(db, "cron", null),
       checks: await usage(db),
       channels: catalog.feeds.length,
-      catalog_channels: catalogChannels,
+      gutenberg_texts: catalog.books,
+      catalog_channels: await catalogChannels(db),
     };
   if (path === "/quality") return getJob(db, "quality", {});
   const day = Math.floor(now() / 86400);
@@ -55,7 +79,12 @@ export async function info(db, path) {
     title: publicTitles.get(kind + ":" + term) ?? title,
     count,
   }));
-  return { public: true, catalog_channels: catalogChannels, trending, ready: await getJob(db, "ready", []) };
+  return {
+    public: true,
+    catalog_channels: await catalogChannels(db),
+    trending,
+    ready: await getJob(db, "ready", []),
+  };
 }
 export function record(db, q) {
   const term = norm(q.q);
@@ -65,19 +94,6 @@ export function record(db, q) {
     .prepare(`INSERT INTO heat VALUES(?,?,?,?,1) ON CONFLICT(day,kind,term) DO UPDATE SET hits=hits+1`)
     .bind(Math.floor(now() / 86400), q.kind, term, title ?? q.q)
     .run();
-}
-function rank(v, scores) {
-  const score = Math.max(0, ...v.sources.map((n) => scores[n]?.score ?? 50));
-  return (
-    score +
-    (checked(v)
-      ? 300
-      : v.state === "listed"
-        ? 150
-        : ["expired", "blocked", "missing"].includes(v.state)
-          ? -200
-          : 0)
-  );
 }
 function summarize(q, items, sources, start, cached) {
   const groups = new Set(items.map((v) => norm(v.title)));
@@ -99,15 +115,14 @@ function summarize(q, items, sources, start, cached) {
     verified_groups: new Set(items.filter(checked).map((v) => norm(v.title))).size,
   };
 }
-const cacheKey = (q) =>
-  JSON.stringify([q.kind === "model" ? 3 : 2, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
+const cacheKey = (q) => JSON.stringify([5, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
 export async function search(env, ctx, q, status, emit = () => {}, selection) {
   const start = Date.now(),
     db = env.DB,
     key = cacheKey(q);
   const row = await db.prepare("SELECT body FROM cache WHERE id=? AND until>?").bind(key, now()).first();
   if (row) {
-    const { items, sources } = JSON.parse(row.body);
+    const { items, sources, quality } = JSON.parse(row.body);
     emit(
       "start",
       sources.map((s) => s.source),
@@ -126,13 +141,7 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
     if (selection?.target && !candidates.length) return null;
     const started = (!status || selection) && q.verify ? await schedule(env, ctx, candidates) : 0;
     if (started) results = await applyChecks(db, q, items);
-    const snapshot = summarize(
-      q,
-      results.sort((a, b) => Number(checked(b)) - Number(checked(a))),
-      sources,
-      start,
-      true,
-    );
+    const snapshot = summarize(q, ranked(q, results, quality), sources, start, true);
     if (selection && !started && !snapshot.pending && candidates.some((v) => v.can_check)) {
       const { search } = await usage(db);
       snapshot.pause = search.used >= search.limit ? "quota" : "cooldown";
@@ -141,9 +150,12 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
   }
   if (status) return null;
   const scores = getJob(db, "quality", {}).catch(() => ({}));
-  const jobs = { d1: () => indexed(db, q) };
-  if (q.channels.includes("official")) Object.assign(jobs, official(q));
-  if (q.channels.some((c) => shares.includes(c)) && ["film", "book", "software"].includes(q.kind))
+  const jobs = q.kind === "media" ? media(q) : { d1: () => indexed(db, q) };
+  if (q.kind !== "media" && q.channels.includes("official")) Object.assign(jobs, official(q, env));
+  if (
+    q.channels.some((c) => shares.includes(c)) &&
+    ["film", "book", "software", "paper", "model"].includes(q.kind)
+  )
     jobs["pan:tg"] = async () => realtime(db, q, await scores);
   emit("start", Object.keys(jobs));
   const sources = [],
@@ -158,7 +170,7 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
       let items = [];
       try {
         const raw = (await run()).map((v) => ({ ...v, sources: v.sources || [source] }));
-        items = await applyChecks(db, q, merge(raw));
+        items = ranked(q, await applyChecks(db, q, merge(raw)), await scores);
         stat.count = items.length;
         if (source === "pan:tg" && raw.length) ctx.waitUntil(saveResources(db, q.kind, raw));
       } catch {
@@ -175,15 +187,10 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
       });
       if (!q.verify) return;
       if (!driveWork && items.some((v) => shares.includes(v.type) && !v.checked_at && !v.checking)) {
-        driveWork = scores
-          .then((quality) =>
-            schedule(
-              env,
-              ctx,
-              [...items].sort((a, b) => rank(b, quality) - rank(a, quality)),
-            ),
-          )
-          .catch(() => 0);
+        driveWork = schedule(env, ctx, items, (update) => {
+          const v = items.find((v) => v.url === update.url);
+          if (v) emit("checked", classify(q, { ...v, ...update, sources: v.sources }));
+        }).catch(() => 0);
       }
       const candidates = items.filter(
         (v) => !v.checked_at && ["model", "torrent", "pdf"].includes(v.type) && !testing.has(v.url),
@@ -204,32 +211,53 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
     }),
   );
   await Promise.all(checks);
-  const quality = await scores;
-  const items = merge(results, 100).sort((a, b) => rank(b, quality) - rank(a, quality));
+  const scoresBySource = await scores;
+  const candidates = merge(results, results.length);
+  const items = candidates.length <= 100 ? candidates : ranked(q, candidates, scoresBySource, 100);
+  const quality = Object.fromEntries(
+    [...new Set(items.flatMap((v) => v.sources))]
+      .filter((n) => scoresBySource[n])
+      .map((n) => [n, { score: scoresBySource[n].score }]),
+  );
   await driveWork;
   // Cache candidate metadata separately. Evidence can change between two polls.
-  const raw = items.map(({ url, title, type, sources, size_bytes, reported_sha256 }) => ({
-    url,
-    title,
-    type,
-    sources,
-    state: shares.includes(type) ? "link" : "metadata",
-    size_bytes,
-    reported_sha256,
-  }));
+  const raw = items.map(
+    ({
+      url,
+      title,
+      type,
+      sources,
+      size_bytes,
+      reported_sha256,
+      id_match,
+      author,
+      year,
+      language,
+      media,
+      format,
+    }) => ({
+      url,
+      title,
+      type,
+      sources,
+      state: shares.includes(type) ? "link" : "metadata",
+      size_bytes,
+      reported_sha256,
+      id_match,
+      author,
+      year,
+      language,
+      media,
+      format,
+    }),
+  );
   // Do not pin a transient upstream outage for the full half hour.
-  const retryModel = q.kind === "model" && sources.some((s) => s.error);
-  const ttl = items.length && !retryModel ? 1800 : 120;
+  const degraded = sources.some((s) => s.error);
+  const ttl = items.length && !degraded ? 1800 : 120;
   await db
     .prepare("INSERT OR REPLACE INTO cache VALUES(?,?,?)")
-    .bind(key, JSON.stringify({ items: raw, sources }), now() + ttl)
+    .bind(key, JSON.stringify({ items: raw, sources, quality }), now() + ttl)
     .run();
   const latest = q.verify ? await applyChecks(db, q, raw) : items;
-  return summarize(
-    q,
-    latest.sort((a, b) => rank(b, quality) - rank(a, quality)),
-    sources,
-    start,
-    false,
-  );
+  return summarize(q, ranked(q, latest, quality), sources, start, false);
 }

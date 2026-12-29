@@ -27,9 +27,17 @@ npm ci
 npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 ```
 
-[表结构](../cloudflare/schema.sql) 可重复应用。此次增加 `users`、`sessions`、`collections` 及索引。已经运行搜索服务的数据库无需重新导入目录或重建全文索引。
+[表结构](../cloudflare/schema.sql) 可重复应用。账号使用 `users`、`sessions`、`collections`、`avatars` 及相关索引。已有账号表的环境可[单独补建头像表](cloudflare.md#发布流程)。已经运行搜索服务的数据库无需重新导入目录或重建全文索引。
 
-### 3. 设置 Worker 运行时变量
+### 3. 账号和头像
+
+邮箱注册开启确认时，Supabase 返回未登录状态，页面显示验证提示和重发入口。关闭邮件自动确认不能保证投递。使用自定义 SMTP 或发信 Hook，并用可验证的收件地址实际验收。密码显隐和注册时两次密码比对在浏览器内完成，确认密码不提交。
+
+- GitHub 或 Google 登录时，Worker 只读取已校验身份中的受支持头像地址。自定义头像优先，移除后可恢复第三方头像。没有头像或加载失败时显示昵称首字。
+- 支持不超过 8 MiB 的 JPEG、PNG 和 WebP。浏览器裁剪后提交 192 × 192 像素的 JPEG 数据地址，上限 46,000 字符。Worker 检查格式和帧尺寸。不会上传原文件。
+- 等待邮箱确认时，浏览器用用户标识临时关联裁剪结果，最长使用 24 小时。兑换成功或下次检查时发现过期就清除。换设备可在账号设置重新上传。公开专题和个人公开页不包含邮箱或头像。
+
+### 4. 设置 Worker 运行时变量
 
 在 Cloudflare 的 SourceScout Worker 设置中添加以下变量。仅设置构建环境变量不会传给运行时。配置中的 `keep_vars` 保留控制台变量。
 
@@ -43,7 +51,7 @@ SUPABASE_PROVIDERS=email,github,google
 - `SUPABASE_PROVIDERS` 控制前端入口，省略时只显示邮箱登录。各入口仍需在 Supabase 启用。缺少有效项目地址或公开密钥时，登录面板提示尚未配置，访客仍可搜索和阅读已发布的专题。
 - 账号以项目地址和 Supabase 用户 ID 共同标识。切换到另一个项目会形成独立账号，即使邮箱相同也不会自动合并知识库。
 
-### 4. 构建和验收
+### 5. 构建和验收
 
 沿用 [Cloudflare 发布流程](cloudflare.md)。部署后按以下顺序用测试账号检查，避免在公开专题中添加真实私密资料。
 

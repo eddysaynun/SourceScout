@@ -1,16 +1,5 @@
-import {
-  catalog,
-  download,
-  item,
-  merge,
-  norm,
-  now,
-  readJSON,
-  repo,
-  share,
-  shares,
-  matches,
-} from "./common.js";
+import { matchesTitle, plan } from "./relevance.js";
+import { catalog, download, item, merge, norm, now, readJSON, repo, share, shares } from "./common.js";
 import { drain, queueChecks } from "./scheduler.js";
 
 function clean(html) {
@@ -114,7 +103,7 @@ export async function realtime(db, q, quality) {
   const selected = chooseFeeds(q, coverage, quality, Math.floor(now() / 1800));
   if (!selected.length) return [];
   const jobs = selected.map((name) => [name, q.q]);
-  const alt = q.aliases.find((a) => norm(a) !== norm(q.q));
+  const alt = plan(q)[1]?.text;
   if (alt) jobs.push([selected[0], alt]);
   const responses = await Promise.allSettled(
     jobs.map(([name, text]) => page(q.kind, name, "?q=" + encodeURIComponent(text))),
@@ -123,7 +112,7 @@ export async function realtime(db, q, quality) {
   return merge(
     responses
       .flatMap((x) => x.value?.items || [])
-      .filter((v) => q.channels.includes(v.type) && matches(q, v.title)),
+      .filter((v) => q.channels.includes(v.type) && matchesTitle(q, v.title)),
     32,
   );
 }

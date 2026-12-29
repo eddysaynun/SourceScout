@@ -2,25 +2,59 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>SourceScout · 资源搜索</title>
     <link rel="icon" href="/logo.svg" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="modulepreload" href="/i18n.js" />
+    <link rel="modulepreload" href="/links.js" />
     <link rel="modulepreload" href="/picks.js" />
     <link rel="modulepreload" href="/ui.js" />
+    <link rel="modulepreload" href="/query.js" />
+    <link rel="modulepreload" href="/recommend.js" />
+    <link rel="modulepreload" href="/suggest.js" />
+    <link rel="modulepreload" href="/navigation.js" />
     <link rel="modulepreload" href="/library-entry.js" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <header>
-      <a href="/" class="brand"><img src="/logo.svg" width="35" height="35" alt="" />SourceScout</a>
+    <aside id="side" aria-label="站点导航">
+      <a href="/" class="brand"><img src="/logo.svg" width="34" height="34" alt="" />SourceScout</a>
       <nav class="pages" aria-label="站点导航">
-        <a href="#search" aria-current="page"><span>资源</span>搜索</a>
-        <a href="#library"><span>我的</span>知识库</a>
+        <a href="#search" aria-current="page">搜索</a>
+        <a href="#library">我的知识库</a>
         <a href="#topics">公开专题</a>
       </nav>
+      <section id="savedGroup" hidden>
+        <h2>已存搜索</h2>
+        <div id="pins"></div>
+      </section>
+      <section id="guideGroup">
+        <h2>精选专题</h2>
+        <div id="guideList"></div>
+      </section>
+    </aside>
+    <header>
+      <button
+        id="toggleSide"
+        class="icon"
+        type="button"
+        aria-expanded="true"
+        aria-controls="side"
+        title="收起侧栏"
+        aria-label="收起侧栏"
+      ></button>
+      <a href="/" class="brand compact"><img src="/logo.svg" width="30" height="30" alt="" />SourceScout</a>
       <nav aria-label="工具">
-        <button type="button" class="icon" id="theme" aria-label="切换深色模式"></button>
+        <button
+          type="button"
+          class="icon"
+          id="openPins"
+          hidden
+          aria-label="已存搜索"
+          title="已存搜索"
+        ></button>
+        <button type="button" id="language" title="Switch to English">EN</button>
         <a
           class="icon"
           href="https://github.com/eddysaynun/SourceScout"
@@ -41,35 +75,60 @@
       <div class="hero"><img src="/shelf.svg" alt="" width="400" height="182" /></div>
       <form id="form" role="search" autocomplete="off">
         <div id="kinds" role="group" aria-label="资源类别"></div>
-        <div class="bar">
-          <span id="lens"></span>
-          <input
-            id="q"
-            name="q"
-            type="search"
-            required
-            aria-label="搜索资源"
-            maxlength="160"
-            enterkeyhint="search"
-            autofocus
-          />
-          <button
-            type="button"
-            id="options"
-            class="icon"
-            aria-expanded="false"
-            aria-controls="settings"
-            title="搜索选项"
-            aria-label="搜索选项"
-          ></button>
-          <button class="submit" type="submit">搜索</button>
+        <div class="queryField">
+          <div class="bar">
+            <span id="lens"></span>
+            <input
+              id="q"
+              name="q"
+              type="search"
+              required
+              aria-label="搜索资源"
+              maxlength="2048"
+              enterkeyhint="search"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="suggestions"
+              aria-keyshortcuts="/ Meta+k Control+k"
+              spellcheck="false"
+            />
+            <kbd aria-hidden="true" id="searchKey">⌘ K</kbd>
+            <button
+              id="pin"
+              type="button"
+              class="icon"
+              aria-label="保存搜索"
+              aria-pressed="false"
+              hidden
+            ></button>
+            <button
+              type="button"
+              id="options"
+              class="icon"
+              aria-expanded="false"
+              aria-controls="settings"
+              title="搜索选项"
+              aria-label="搜索选项"
+            ></button>
+            <button class="submit" type="submit">搜索</button>
+          </div>
+          <div id="suggestions" role="listbox" aria-label="搜索建议" hidden></div>
         </div>
         <div id="settings" hidden>
           <div id="channels" role="group" aria-label="搜索来源，可多选"></div>
-          <label><input type="checkbox" id="check" checked /> 自动检测</label>
+          <label id="checkOption"><input type="checkbox" id="check" checked /> 自动检测</label>
           <label class="alias"
             >别名<input id="aliases" placeholder="多个别名用逗号分隔" maxlength="260"
           /></label>
+          <button id="linkHelp" type="button" aria-controls="linkTypes" aria-expanded="false">
+            支持哪些链接？
+          </button>
+          <div id="linkTypes" hidden>
+            <p>粘贴到搜索框即可在本机识别分享链接。收藏到知识库前，链接不会上传。</p>
+            <p>Google Drive · OneDrive · Dropbox · MEGA · Box · MediaFire</p>
+            <p>YouTube · Vimeo · SoundCloud · Internet Archive · Wikimedia Commons · NASA</p>
+          </div>
         </div>
       </form>
       <section id="discover" aria-label="发现资源">
@@ -85,6 +144,7 @@
                 <button type="button" data-type="software">应用</button>
                 <button type="button" data-type="systems">操作系统</button>
               </div>
+              <button id="tune" title="推荐偏好" aria-label="推荐偏好" type="button"></button>
               <button id="cycle" type="button">换一批</button>
             </div>
             <div id="picks"></div>
@@ -100,36 +160,50 @@
         </div>
       </section>
       <section id="results" hidden>
+        <div id="related" aria-label="相关探索" hidden></div>
         <div class="summary">
           <h1>搜索结果 <span id="count"></span></h1>
           <span id="progress" role="status"></span>
           <button id="stop" type="button">停止</button>
+          <button id="selectMode" type="button" aria-pressed="false" hidden>多选对比</button>
           <button id="moreChecks" type="button" hidden>继续检测</button>
         </div>
-        <details id="sources">
-          <summary>
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
-              <path
-                d="m6 3.5 4.5 4.5L6 12.5"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <span id="stats"></span>
-          </summary>
-          <div id="providers"></div>
-        </details>
+        <div class="sourceLine">
+          <details id="sources" hidden>
+            <summary>
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+                <path
+                  d="m6 3.5 4.5 4.5L6 12.5"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span id="stats"></span>
+            </summary>
+            <div id="providers"></div>
+          </details>
+          <button id="clearFilters" type="button" hidden>清除筛选</button>
+        </div>
         <div id="filters" role="group" aria-label="筛选结果" hidden>
+          <label class="refine">
+            <input
+              id="refine"
+              type="search"
+              aria-label="在结果中搜索"
+              placeholder="搜索标题或文件名"
+              maxlength="100"
+            />
+          </label>
           <select id="sourceFilter" aria-label="来源">
             <option value="">全部来源</option>
           </select>
           <select id="formatFilter" aria-label="格式">
-            <option value="">全部格式</option>
+            <option value="">格式</option>
           </select>
           <select id="sizeFilter" aria-label="大小">
-            <option value="">全部大小</option>
+            <option value="">大小</option>
             <option value="small">小于 100 MB</option>
             <option value="medium">100 MB 至 1 GB</option>
             <option value="large">1 至 5 GB</option>
@@ -157,19 +231,64 @@
               <option value="via:legacy">历史检测</option>
             </optgroup>
           </select>
-          <button id="clearFilters" type="button" hidden>清除筛选</button>
+          <select id="orderBy" aria-label="结果排序">
+            <option value="">智能排序</option>
+            <option value="recent">最近检测</option>
+            <option value="asc">从小到大</option>
+            <option value="desc">从大到小</option>
+          </select>
         </div>
+        <div id="facets" role="group" aria-label="资源特征" hidden></div>
         <div id="error" role="alert" hidden></div>
-        <div id="table">
+        <div id="table" hidden>
           <div class="line headings">
             <span>资源名称</span><span>来源</span><span>大小</span><span>格式</span><span>检测状态</span>
           </div>
           <div id="rows"></div>
         </div>
-        <div id="empty"></div>
+        <div id="empty" hidden></div>
+        <div id="recovery" hidden></div>
+        <details id="elsewhere" hidden>
+          <summary>在其他站点搜索</summary>
+          <div id="searchSites"></div>
+        </details>
       </section>
+      <aside id="selection" aria-label="已选资源" hidden>
+        <button id="review" type="button"></button>
+        <button id="chooseAll" type="button">全选</button>
+        <button id="copyBatch" type="button" title="复制所选链接" aria-label="复制所选链接"></button>
+        <button id="saveBatch" type="button" aria-label="收藏" title="收藏"><span>收藏</span></button>
+        <button id="compare" type="button">对比</button>
+        <button
+          id="cancelSelection"
+          class="icon"
+          type="button"
+          title="清空并退出多选"
+          aria-label="清空并退出多选"
+        ></button>
+      </aside>
+      <dialog id="comparison" aria-labelledby="comparisonTitle"></dialog>
     </main>
     <main id="workspace" hidden></main>
+    <dialog id="pinDialog" aria-labelledby="pinTitle">
+      <div class="dialogHead">
+        <h2 id="pinTitle">已存搜索</h2>
+        <button type="button" id="closePins" class="icon" aria-label="关闭"></button>
+      </div>
+      <div id="mobilePins"></div>
+    </dialog>
+    <dialog id="interests" aria-labelledby="interestTitle">
+      <div class="dialogHead">
+        <h2 id="interestTitle">推荐偏好</h2>
+        <button type="button" id="closeInterests" class="icon" aria-label="关闭"></button>
+      </div>
+      <div id="interestTags" role="group" aria-label="感兴趣的主题"></div>
+      <label><input type="checkbox" id="adaptive" /> 根据本次浏览调整推荐</label>
+      <div class="dialogFoot">
+        <button id="restoreInterests" type="button">恢复默认</button>
+        <button id="applyInterests" type="button" class="submit">保存到本机</button>
+      </div>
+    </dialog>
     <dialog id="editor" aria-labelledby="modalTitle"></dialog>
     <div id="toast" role="status" hidden></div>
   </body>

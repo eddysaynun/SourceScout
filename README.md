@@ -2,7 +2,16 @@
 
 [在线搜索](https://sourcescout.heyedwardchen.com/) · [服务状态](https://sourcescout.heyedwardchen.com/health) · [部署与运维](docs/cloudflare.md) · [网盘检测实测](docs/http-checks.md)
 
-用 SourceScout 搜索影视、图书、软件与操作系统、论文和 AI 模型，把找到的资料整理成自己的资源知识库。访客可以搜索和阅读公开专题，登录后可在不同设备上继续整理。
+用 SourceScout 搜索影视、图书、软件与操作系统、论文、AI 模型和多媒体素材，把找到的资料整理成自己的资源知识库。访客可以搜索和阅读公开专题，登录后可在不同设备上继续整理。
+
+## 搜索与发现
+
+- 支持[中文](https://sourcescout.heyedwardchen.com/?lang=zh)和[英文](https://sourcescout.heyedwardchen.com/?lang=en)。按 `/` 或 `⌘/Ctrl + K` 聚焦搜索框。输入标题、作者、ISBN、DOI、arXiv 编号或支持的仓库地址。输入法拼写期间暂停补全，纠错建议由你选择是否采用。
+- 在结果里按规格、来源、检测状态和文件名筛选。跨次搜索选择资源，最多并排比较四条，也可以一次收藏多条。选择清单在当前页面内保留。
+- 在推荐区选择感兴趣的主题，或关闭根据本次搜索调整推荐。常用搜索需主动保存。影视推荐只展示片名。
+- 支持 Google Drive、OneDrive、Dropbox、MEGA、Box、MediaFire 等分享链接。浏览器会在本机识别支持的地址。多媒体搜索查询 Internet Archive、Wikimedia Commons 和 NASA，另提供前往 YouTube、Vimeo、SoundCloud 等原站搜索的入口。
+
+详见[搜索与推荐的实现和评测](docs/search.md)及[界面与可访问性](docs/interface.md)。
 
 ## 我的知识库
 
@@ -10,7 +19,7 @@
 - 新建专题默认私密。发布前可以预览，选择只分享链接，或让专题出现在站内目录与个人公开主页。后续编辑保留在草稿，主动更新后读者才能看到。
 - 读者可以收藏单条资源，也可将整个专题复制到自己的知识库。编辑专题时可导出包含完整笔记的 Markdown。
 
-登录使用本站独立的 Supabase Auth 项目。部署前请先看[账号与知识库配置](docs/library.md)，配置邮箱、GitHub 和 Google，更新 D1 表结构。
+登录使用本站独立的 Supabase Auth 项目。GitHub 和 Google 登录使用服务方提供的头像，邮箱注册和账号设置支持上传头像。部署前请先看[账号与知识库配置](docs/library.md)，配置邮箱、GitHub 和 Google，更新 D1 表结构。
 
 ## 云端服务
 
@@ -27,7 +36,7 @@ curl -N https://sourcescout.heyedwardchen.com/search/stream \
   -d '{"kind":"book","q":"动手学深度学习","channels":["official"],"verify":true}'
 ```
 
-`kind` 支持 `film`、`book`、`software`、`paper`、`model`。可用 `aliases` 传入最多五个别名。官网用 `official`，其他可选渠道见 `/health` 的 `catalog_channels`。网页默认搜索影视全部渠道，其他分类默认官网与目录。
+`kind` 支持 `film`、`book`、`software`、`paper`、`model`、`media`。可用 `aliases` 传入最多五个别名。官网用 `official`，其他可选渠道见 `/health` 的 `catalog_channels`。网页默认搜索影视全部渠道，多媒体默认查询全部三个媒体目录，也可以传入 `archive`、`commons`、`nasa` 的子集。其余分类默认官网与目录。
 
 `POST /search/stream` 返回 SSE 事件，依次为来源列表 `start`、各来源的 `source`、可选的 `checked` 和最终快照 `done`。以最终快照为准。也可向 `/search` 提交相同请求获取 JSON。如有正在执行的检测，可将相同请求提交到 `/search/status`，直到 `pending` 为零。
 

@@ -1,8 +1,10 @@
+import { externalDrives, mediaSources, sharedLink } from "../web/links.js";
 import catalog from "./generated/index.json" with { type: "json" };
 export { catalog };
 export const now = () => Math.floor(Date.now() / 1000);
-export const norm = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-export const terms = (q) => [q.q, ...q.aliases].map(norm);
+import { compact as norm } from "../web/query.js";
+export { norm };
+const terms = (q) => [q.q, ...q.aliases].map(norm);
 export const matches = (q, title) => terms(q).some((k) => norm(title).includes(k));
 export const checked = (v) => ["file_match", "bytes", "manifest", "readable"].includes(v.state);
 export const shares = [
@@ -16,14 +18,16 @@ export const shares = [
   "tianyi",
   "mobile",
   "pikpak",
+  ...Object.keys(externalDrives).filter((id) => id !== "mega"),
 ];
-export const allowed = ["official", ...shares];
+export const allowed = ["official", ...shares, ...Object.keys(mediaSources)];
 export const names = new Map(Object.entries(catalog.hosts));
 export function share(raw) {
   try {
     const u = new URL(raw),
       type = names.get(u.host);
-    if (!type || !/^https?:$/.test(u.protocol) || u.username || u.password) return;
+    if (!type) return sharedLink(raw, true);
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password) return;
     if (
       !/^\/s\/[\w-]{3,128}\/?$/.test(u.pathname) &&
       !(type === "tianyi" && /^\/t\/[\w-]{3,128}$/.test(u.pathname)) &&
@@ -46,7 +50,7 @@ export function share(raw) {
   }
 }
 export function identity(v) {
-  if (!shares.includes(v.type) || v.type === "mobile") return v.url;
+  if (!shares.includes(v.type) || v.type === "mobile" || Object.hasOwn(externalDrives, v.type)) return v.url;
   return v.type + ":" + new URL(v.url).pathname.replace(/\/$/, "");
 }
 export function merge(list, max = 120) {
@@ -65,6 +69,9 @@ export function merge(list, max = 120) {
       (!checked(prev) && (v.checked_at || v.url.includes("?pwd=") || v.url.includes("?password=")))
     )
       Object.assign(prev, v);
+    if (v.id_match) prev.id_match = true;
+    for (const field of ["author", "year", "language", "format", "media"])
+      if (!prev[field] && v[field]) prev[field] = v[field];
     prev.sources = sources;
   }
   return [...seen.values()];
@@ -100,6 +107,7 @@ export async function modelScope(path) {
 }
 export const repo = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
 export const files = {
+  media: /\.(jpe?g|png|webp|og[agv]|mp3|mp4|wav|webm|mov|tiff)$/i,
   film: /\.(mp4|mkv|avi|mov|m4v|webm|ts)$/i,
   book: /\.(pdf|epub|mobi|azw3|djvu)$/i,
   paper: /\.pdf$/i,

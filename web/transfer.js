@@ -1,3 +1,4 @@
+import { t as tr, english, count } from "./i18n.js";
 import { categories, link, maxItems } from "./collection.js";
 
 // A deliberately small paste format, one link per line. No HTML processing or
@@ -30,9 +31,10 @@ export function parseLines(text, existing) {
       invalid.push(n + 1);
     }
   }
-  if (invalid.length) throw Error("请检查第 " + invalid.slice(0, 6).join("、") + " 行的链接和标题。");
+  if (invalid.length)
+    throw Error(tr("请检查第 ") + invalid.slice(0, 6).join(english ? ", " : "、") + tr(" 行的链接和标题。"));
   if (items.length + existing.length > maxItems)
-    throw Error("此专题还可添加 " + (maxItems - existing.length) + " 条资源。");
+    throw Error(tr("此专题还可添加 ") + count(maxItems - existing.length, " 条资源。"));
   return { items, duplicates };
 }
 
@@ -48,7 +50,7 @@ export function markdown(doc) {
   for (const item of doc.items) {
     lines.push("## [" + literal(item.title) + "](<" + item.url + ">)");
     lines.push(
-      [categories[item.kind], ...item.tags.map((t) => "#" + literal(t)), item.private && "仅自己可见"]
+      [tr(categories[item.kind]), ...item.tags.map((t) => "#" + literal(t)), item.private && tr("仅自己可见")]
         .filter(Boolean)
         .join(" · "),
     );

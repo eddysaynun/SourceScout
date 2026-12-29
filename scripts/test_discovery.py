@@ -1,0 +1,294 @@
+"""End-to-end discovery, local URL handling, interaction and bilingual regressions."""
+import functools
+import json
+import os
+import threading
+import unittest
+
+from playwright.sync_api import expect, sync_playwright
+
+from benchmark_ui import ROOT, BrowserServer, Site, snapshot
+
+
+class DiscoveryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        site = functools.partial(Site, directory=str(ROOT / "web"))
+        server = BrowserServer(("127.0.0.1", 0), site)
+        cls.base = f"http://127.0.0.1:{server.server_port}/"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(server.shutdown)
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        cls.browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
+        cls.addClassCleanup(cls.browser.close)
+
+    def visit(self, width=1366, lang="zh-CN", path=""):
+        phone = width < 600
+        p = self.browser.new_page(locale=lang, viewport={"width": width, "height": 844},
+                                  is_mobile=phone, has_touch=phone, reduced_motion="reduce")
+        p.set_default_timeout(3800)
+        self.addCleanup(p.close)
+        errors = []
+        self.addCleanup(self.assertEqual, errors, [])
+        p.on("pageerror", lambda e: errors.append(str(e)))
+        self.posts = []
+        self.requests = []
+        p.on("request", lambda r: self.requests.append(r.url))
+
+        def search(route):
+            body = route.request.post_data_json
+            self.posts.append(body)
+            if body["q"] == "offline":
+                return route.fulfill(status=503)
+            data = snapshot(0 if body["q"] == "Interstellra" else 8, 4)
+            for i, row in enumerate(data["items"]):
+                row["url"] += "_" + str(len(self.posts))
+                row["author"] = "User · 搜索"  # Application strings inside metadata are not translated.
+                row["year"] = 2024
+                row["language"] = "zh"
+                row["files"][0]["name"] = f"BBC-test-{i}.mp4"
+            route.fulfill(content_type="text/event-stream",
+                          body="event: start\ndata: [\"d1\"]\n\nevent: done\ndata: " + json.dumps(data) + "\n\n")
+
+        p.route("**/search/stream", search)
+        p.route("**/api/topics", lambda route: route.fulfill(json=[]))
+        p.goto(self.base + path)
+        p.wait_for_selector("#picks button" if "#" not in path else "#workspace")
+        return p
+
+    def search(self, p, query):
+        p.fill("#q", query)
+        p.click("#form .submit")
+        expect(p.locator("#stop")).to_be_hidden()
+
+    def test_ime_keyboard_typo_and_explicit_search(self):
+        p = self.visit()
+        self.assertFalse(any(url.endswith("en.js") for url in self.requests))
+        p.locator("#q").dispatch_event("compositionstart")
+        p.fill("#q", "星季穿越")
+        expect(p.locator("#suggestions")).to_be_hidden()
+        p.locator("#q").dispatch_event("compositionend")
+        expect(p.locator(".suggestion").first).to_contain_text("星际穿越")
+        p.keyboard.press("ArrowDown")
+        expect(p.locator("#q")).to_have_attribute("aria-activedescendant", "choice-0")
+        p.keyboard.press("Escape")
+        expect(p.locator("#q")).to_have_value("星季穿越")
+        self.assertEqual([], self.posts)
+        p.keyboard.press("ArrowDown")
+        p.keyboard.press("Enter")
+        expect(p.locator("#rows article")).to_have_count(8)
+        self.assertEqual("星际穿越", self.posts[0]["q"])
+        p.focus("#selectMode")
+        p.keyboard.press("Control+k")
+        expect(p.locator("#q")).to_be_focused()
+        self.assertNotIn("星际穿越", p.url)
+        p.fill("#q", "arXiv:1706.03762")
+        p.keyboard.press("Enter")
+        expect(p.locator("#kinds [data-id=paper]")).to_have_attribute("aria-pressed", "true")
+        expect(p.locator("#stop")).to_be_hidden()
+        self.assertEqual(("paper", "1706.03762"), (self.posts[-1]["kind"], self.posts[-1]["q"]))
+
+    def test_language_switch_preserves_results_filters_and_selection(self):
+        p = self.visit(390, path="?lang=en")
+        expect(p.locator("#pickTitle")).to_have_text("For You")
+        p.fill("#q", "Interstellra")
+        p.tap(".suggestion")
+        expect(p.locator("#q")).to_have_value("Interstellar")
+        p.select_option("#sourceFilter", label="Quark")
+        expect(p.locator("#rows article")).to_have_count(2)
+        p.click("#selectMode")
+        p.click("#chooseAll")
+        p.click("#language")
+        expect(p.locator("html")).to_have_attribute("lang", "zh-CN")
+        expect(p.locator("#sourceFilter option:checked")).to_have_text("夸克网盘")
+        expect(p.locator("#rows article")).to_have_count(2)
+        expect(p.locator("#review")).to_have_text("已选 2")
+        p.click("#compare")
+        expect(p.locator("#comparison")).to_contain_text("文件匹配")
+        expect(p.locator("#comparison")).to_contain_text("User · 搜索")
+        p.check("#comparison input")
+        expect(p.locator("#comparison tbody .same").first).to_be_hidden()
+        p.keyboard.press("Escape")
+        expect(p.locator("#selection")).to_be_visible()
+        self.assertEqual(1, len(self.posts))
+        self.assertIn("lang=zh", p.url)
+        p.click("#language")
+        p.click("#compare")
+        expect(p.locator("#comparison")).to_contain_text("File match")
+        p.keyboard.press("Escape")
+        p.click("#cancelSelection")
+        expect(p.locator("#selection")).to_be_hidden()
+        p.goto(self.base)
+        expect(p.locator("html")).to_have_attribute("lang", "en")
+
+    def test_sticky_selection_and_lazy_file_filters(self):
+        p = self.visit()
+        self.search(p, "地球脉动")
+        expect(p.locator("#rows article")).to_have_count(8)
+        self.assertEqual(0, p.locator(".detail > *").count())
+        p.locator("#facets button", has_text="4K").click()
+        expect(p.locator("#count")).to_have_text("4 / 8")
+        p.fill("#refine", "BBC test 7")
+        expect(p.locator("#rows article")).to_have_count(1)
+        p.click(".title")
+        expect(p.locator(".detail")).to_contain_text("BBC-test-7.mp4")
+        p.click("#selectMode")
+        p.click(".choose")
+        p.click("#clearFilters")
+        p.select_option("#orderBy", "desc")
+        expect(p.locator("#rows article").first.locator(".choose")).to_be_checked()
+        self.search(p, "Interstellar")
+        p.locator(".choose").first.click()
+        expect(p.locator("#review")).to_have_text("已选 2")
+        p.click("#compare")
+        expect(p.locator("#comparison thead a")).to_have_count(2)
+        p.locator("#comparison thead button").first.click()
+        expect(p.locator(".reviewLine")).to_have_count(1)
+        p.locator(".reviewLine button").click()
+        expect(p.locator("#comparison")).to_be_hidden()
+        expect(p.locator("#compare")).to_be_disabled()
+
+    def test_compare_subset_keeps_the_rest_of_the_list(self):
+        p = self.visit(390)
+        self.search(p, "地球脉动")
+        p.click("#selectMode")
+        p.click("#chooseAll")
+        p.click("#compare")
+        checks = p.locator("#comparison .compareChoice input")
+        expect(checks).to_have_count(8)
+        for index in (0, 1, 2, 4):
+            checks.nth(index).check()
+        expect(checks.nth(3)).to_be_disabled()
+        p.click("#comparison .submit")
+        expect(p.locator("#comparison thead a")).to_have_count(4)
+        p.get_by_role("button", name="重新选择").click()
+        expect(p.locator("#comparison input:checked")).to_have_count(4)
+        p.keyboard.press("Escape")
+        expect(p.locator("#review")).to_have_text("已选 8")
+        p.click("#review")
+        expect(p.locator(".reviewLine")).to_have_count(8)
+
+    def test_private_share_never_enters_search_discovery_or_browser_storage(self):
+        p = self.visit(320, "en-US")
+        secret = "local-only-marker"
+        self.search(p, "https://mega.nz/file/abcdABCD#" + secret)
+        expect(p.locator("#progress")).to_have_text("Local link")
+        expect(p.locator("#rows article")).to_have_count(1)
+        expect(p.locator("#pin")).to_be_hidden()
+        self.assertTrue(p.locator("#rows a").get_attribute("href").endswith(secret))
+        self.search(p, "https://youtu.be/abcdefghijk?si=" + secret)
+        expect(p.locator("#kinds [data-id=media]")).to_have_attribute("aria-pressed", "true")
+        expect(p.locator("#rows a")).to_have_attribute("href", "https://www.youtube.com/watch?v=abcdefghijk")
+        p.fill("#q", "https://files.example.org/share?token=" + secret)
+        p.click("#form .submit")
+        self.assertFalse(p.locator("#q").evaluate("e=>e.validity.valid"))
+        self.assertFalse(self.posts)
+        self.assertFalse(any(secret in url for url in self.requests))
+        self.assertNotIn(secret, p.evaluate("JSON.stringify([sessionStorage,localStorage,location.href])"))
+        self.assertFalse(any("titles-media" in url for url in self.requests))
+        self.search(p, "https://github.com/obsproject/obs-studio?utm_source=" + secret)
+        self.assertEqual("software", self.posts[-1]["kind"])
+        self.assertEqual("obsproject/obs-studio", self.posts[-1]["q"])
+        self.assertNotIn(secret, json.dumps(self.posts))
+
+    def test_pins_interest_and_category_survive_reload(self):
+        p = self.visit(320)
+        expect(p.locator("#picks img, #picks picture")).to_have_count(0)
+        p.click("#tune")
+        p.click('[data-interest="科幻"]')
+        p.uncheck("#adaptive")
+        p.click("#applyInterests")
+        top = p.locator("#picks .pickTitle").all_text_contents()
+        p.click("#cycle")
+        self.assertTrue(set(top).isdisjoint(p.locator("#picks .pickTitle").all_text_contents()))
+        p.fill("#q", "Jane Austen")
+        p.click("#kinds [data-id=book]")
+        expect(p.locator("#q")).to_have_value("Jane Austen")
+        p.click("#pin")
+        p.reload()
+        expect(p.locator("#kinds [data-id=book]")).to_have_attribute("aria-pressed", "true")
+        p.click("#tune")
+        expect(p.locator("#adaptive")).not_to_be_checked()
+        expect(p.locator('[data-interest="科幻"]')).to_have_attribute("aria-pressed", "true")
+        p.click("#closeInterests")
+        p.click("#openPins")
+        p.click("#mobilePins button:first-child")
+        expect(p.locator("#rows article")).to_have_count(8)
+        self.assertEqual("Jane Austen", self.posts[-1]["q"])
+        p.click("#pin")
+        expect(p.locator("#openPins")).to_be_hidden()
+        self.assertFalse(p.evaluate("document.documentElement.scrollWidth > innerWidth"))
+
+    def test_media_controls_external_search_and_private_paste(self):
+        p = self.visit(390, "en-US")
+        p.click("#kinds [data-id=media]")
+        p.click("#options")
+        self.assertEqual(set(p.locator("#channels button:visible").all_text_contents()),
+                         {"All", "Internet Archive", "Wikimedia Commons", "NASA"})
+        expect(p.locator("#checkOption")).to_be_hidden()
+        p.click("#linkHelp")
+        expect(p.locator("#linkTypes")).to_contain_text("Google Drive")
+        p.click("#channels [data-id=nasa]")
+        self.search(p, "Apollo 11")
+        self.assertEqual(["nasa"], self.posts[-1]["channels"])
+        self.assertFalse(self.posts[-1]["verify"])
+        expect(p.locator("#searchSites a")).to_have_count(0)
+        p.click("#elsewhere summary")
+        expect(p.locator("#searchSites a")).to_have_count(5)
+        link = p.locator("#searchSites a").first
+        self.assertEqual(link.get_attribute("href"), "https://www.youtube.com/results?search_query=Apollo%2011")
+        self.assertIn("noreferrer", link.get_attribute("rel"))
+        p.fill("#q", "drive.google.com/file/d/Abc1234DEFG/view?resourcekey=abc")
+        expect(p.locator(".suggestion")).to_contain_text("Google Drive")
+        expect(p.locator(".suggestion")).not_to_contain_text("resourcekey")
+        p.tap(".suggestion")
+        expect(p.locator("#elsewhere")).to_be_hidden()
+        expect(p.locator("#searchSites a")).to_have_count(0)
+        self.assertTrue(all(url.startswith(self.base) for url in self.requests))
+        self.assertEqual(1, len(self.posts))
+
+    def test_material_preferences_and_keyboard_focus(self):
+        p = self.visit(390)
+        session = p.context.new_cdp_session(p)
+        for name, setting in [("prefers-reduced-transparency","reduce"),("prefers-contrast","more"),
+                              ("forced-colors","active")]:
+            session.send("Emulation.setEmulatedMedia", {"features": [{"name": name, "value": setting}]})
+            self.assertTrue(p.evaluate("s => matchMedia(s).matches", f"({name}: {setting})"))
+            for selector in ["#side", "header nav", ".bar", "#selection"]:
+                props = p.locator(selector).evaluate("""e => {
+                  const s = getComputedStyle(e);
+                  return [s.backdropFilter, s.backgroundColor, s.boxShadow];
+                }""")
+                self.assertEqual(props[0], "none")
+                self.assertNotIn("rgba(", props[1])
+                self.assertEqual(props[2], "none")
+        session.send("Emulation.setEmulatedMedia", {"features": []})
+        p.emulate_media(color_scheme="dark", reduced_motion="reduce")
+        p.click("#tune")
+        self.assertEqual(p.locator("#interests").evaluate("e => getComputedStyle(e).animationName"),"none")
+        p.keyboard.press("Escape")
+        expect(p.locator("#tune")).to_be_focused()
+        self.assertIn("blur", p.locator("#side").evaluate("e => getComputedStyle(e).backdropFilter"))
+
+    def test_recovery_and_deep_link_language_changes(self):
+        p = self.visit(390, "en-US")
+        self.search(p, "Interstellra")
+        expect(p.locator("#recovery")).to_contain_text("Interstellar")
+        p.locator("#recovery button", has_text="Interstellar").click()
+        expect(p.locator("#rows article")).to_have_count(8)
+        self.search(p, "offline")
+        expect(p.locator("#error")).to_be_visible()
+        p.click("#language")
+        expect(p.locator("#error")).to_contain_text("搜索暂不可用")
+        p.goto(self.base + "?lang=zh#topic/space")
+        expect(p.locator("#workspace h1")).to_have_text("回到月球")
+        p.click("#language")
+        expect(p.locator("#workspace h1")).not_to_have_text("回到月球")
+        expect(p.locator("#workspace .resource").first).to_be_visible()
+        self.assertEqual("en", p.locator("html").get_attribute("lang"))
+
+
+if __name__ == "__main__":
+    unittest.main()

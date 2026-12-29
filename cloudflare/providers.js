@@ -1,4 +1,9 @@
-import { item, readJSON, download, norm, matches, catalog, repo, modelScope } from "./common.js";
+import { books } from "./books.js";
+import { media } from "./media.js";
+import { preprints } from "./arxiv.js";
+import { compatible, matchesTitle } from "./relevance.js";
+import { identifier, modelName, synonyms } from "../web/query.js";
+import { item, readJSON, download, norm, catalog, repo, modelScope } from "./common.js";
 
 const enc = encodeURIComponent;
 export function family(text) {
@@ -68,48 +73,71 @@ async function systems(q, os) {
 }
 
 function modelProviders(q) {
-  if (!repo.test(q.q) && !/^[\w-][\w.-]*$/.test(q.q)) return {};
-  const [org, name] = q.q.includes("/") ? q.q.split("/") : ["", q.q];
+  const nameOrRepo = modelName(q.q);
+  if (!nameOrRepo) return {};
+  const [org, name] = nameOrRepo.includes("/") ? nameOrRepo.split("/") : ["", nameOrRepo];
+  // A "family size" request may span several versioned names. Query the
+  // family, then require a matching parameter count on the returned IDs.
+  const family = org ? name : name.replace(/^([A-Za-z]+)-\d+(?:\.\d+)?[bm]$/i, "$1");
+  const broad = name !== family;
+  const intent = { ...q, q: broad ? name.replace("-", " ") : name };
+  const model = (id, host) => ({
+    ...item(id, host + id, "model"),
+    ...(nameOrRepo.toLowerCase() === id.toLowerCase() && { id_match: true }),
+  });
   const select = (ids) =>
     ids
       .filter(
         (id) =>
+          typeof id === "string" &&
           repo.test(id) &&
           (!org || id.toLowerCase().startsWith(org.toLowerCase() + "/")) &&
-          norm(id.split("/")[1]).includes(norm(name)),
+          matchesTitle(intent, id.split("/")[1]),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.toLowerCase() === nameOrRepo.toLowerCase()) -
+          Number(a.toLowerCase() === nameOrRepo.toLowerCase()),
       )
       .slice(0, 6);
   const jobs = {
     huggingface: async () => {
       const list = await readJSON(
         "https://huggingface.co/api/models?search=" +
-          enc(name) +
-          "&sort=downloads&limit=8" +
+          enc(family) +
+          "&sort=downloads&limit=" +
+          (broad ? 40 : 12) +
           (org ? "&author=" + enc(org) : ""),
       );
-      return select(list.map((m) => m.id)).map((id) => item(id, "https://huggingface.co/" + id, "model"));
+      return select(list.filter((m) => !m.private && !m.gated).map((m) => m.id)).map((id) =>
+        model(id, "https://huggingface.co/"),
+      );
     },
     modelscope: async () => {
-      const params = new URLSearchParams({ search: name, page_number: "1", page_size: "12" });
+      const params = new URLSearchParams({
+        search: family,
+        page_number: "1",
+        page_size: broad ? "30" : "12",
+      });
       if (org) params.set("owner", org);
       const r = await modelScope("/openapi/v1/models?" + params);
       if (!r.success || !Array.isArray(r.data?.models)) throw Error("ModelScope unavailable");
       const ids = r.data.models
         .filter((m) => !m.private && !m.gated && typeof m.id === "string")
         .map((m) => m.id);
-      return select(ids).map((id) => item(id, "https://modelscope.cn/models/" + id, "model"));
+      return select(ids).map((id) => model(id, "https://modelscope.cn/models/"));
     },
   };
   if (!org || name.toLowerCase().startsWith(org.toLowerCase()))
     jobs.ollama = async () => {
-      const family = name.toLowerCase(),
-        html = await download("https://ollama.com/library/" + family);
+      const library = name.toLowerCase().replace(/-\d+(?:\.\d+)?[bm]$/i, ""),
+        html = await download("https://ollama.com/library/" + library);
       return [
         ...new Set(
           Array.from(html.matchAll(/href="\/library\/([\w.-]+:(?:latest|\d+(?:\.\d+)?[bm]))"/g), (m) => m[1]),
         ),
       ]
-        .filter((id) => id.startsWith(family + ":"))
+        .filter((id) => id.startsWith(library + ":") && matchesTitle(intent, id))
         .slice(0, 8)
         .map((id) => item(id, "https://ollama.com/library/" + id, "model"));
     };
@@ -117,16 +145,19 @@ function modelProviders(q) {
 }
 
 function paper(q, title, doi) {
-  if (!title || !matches(q, title) || !/^10\.\d+\/.+/.test(doi)) return [];
+  if (!title || !matchesTitle(q, title) || !/^10\.\d+\/.+/.test(doi)) return [];
   const id = doi.match(/^10\.48550\/arxiv\.(\d{4}\.\d{4,5})$/i)?.[1];
   return [id ? item(title, "https://arxiv.org/pdf/" + id, "pdf") : item(title, "https://doi.org/" + doi)];
 }
 
-export function official(q) {
+export function official(q, env = {}) {
+  const id = identifier(q.q);
+  const aliases = synonyms(q.kind, q.q);
   const query = enc(q.q);
   switch (q.kind) {
     case "film":
       return {
+        ...media(q),
         wikidata: async () => {
           const data = await readJSON(
             "https://www.wikidata.org/w/api.php?action=wbsearchentities&language=" +
@@ -135,36 +166,73 @@ export function official(q) {
               query,
           );
           return data.search
-            .filter((v) => matches(q, v.label))
+            .filter((v) => matchesTitle(q, v.label))
             .map((v) => item(v.label, "https://www.wikidata.org/wiki/" + v.id));
         },
       };
     case "model":
       return modelProviders(q);
     case "software": {
-      const os = family(q.q);
+      const os = family(q.q) || (aliases.length && family(aliases[0]));
       if (os)
         return { systems: () => systems(q, os).catch(() => [item(os + " · 官方下载", catalog.systems[os])]) };
       return {
+        ...(/^[a-z0-9][a-z0-9._-]{0,80}$/i.test(q.q) && {
+          pypi: async () => {
+            const data = await readJSON("https://pypi.org/pypi/" + query + "/json");
+            const name = data.info?.name;
+            if (!name || norm(name) !== norm(q.q) || !/^[a-z0-9][a-z0-9._-]+$/i.test(name)) return [];
+            return [item(name, "https://pypi.org/project/" + name + "/")];
+          },
+          npm: async () => {
+            const data = await readJSON("https://registry.npmjs.org/-/v1/search?text=" + query + "&size=5");
+            return data.objects
+              .map((o) => o.package?.name)
+              .filter(
+                (name) =>
+                  typeof name === "string" &&
+                  /^(?:@[a-z\d_.-]+\/)?[a-z\d._-]+$/.test(name) &&
+                  norm(name.split("/").at(-1)) === norm(q.q),
+              )
+              .slice(0, 2)
+              .map((name) => item(name, "https://www.npmjs.com/package/" + name));
+          },
+        }),
         github: async () => {
           if (!repo.test(q.q)) {
             const r = await readJSON("https://api.github.com/search/repositories?per_page=5&q=" + query);
             return r.items
-              .filter((v) => repo.test(v.full_name) && matches(q, v.full_name))
+              .filter((v) => repo.test(v.full_name) && matchesTitle(q, v.full_name))
               .map((v) => item(v.full_name, "https://github.com/" + v.full_name));
           }
-          const r = await readJSON("https://api.github.com/repos/" + q.q + "/releases/latest");
-          return (r.assets || [])
-            .filter(
-              (a) =>
-                /\.(exe|msi|dmg|deb|pkg|AppImage|zip|rpm)$/i.test(a.name) &&
-                a.browser_download_url.startsWith("https://github.com/"),
-            )
-            .slice(0, 6)
-            .map((a) => ({ ...item(a.name, a.browser_download_url, "installer"), size_bytes: a.size }));
+          const project = { ...item(q.q, "https://github.com/" + q.q), id_match: true };
+          let r;
+          try {
+            r = await readJSON("https://api.github.com/repos/" + q.q + "/releases/latest");
+          } catch (e) {
+            if (e.message !== "HTTP 404") throw e;
+            const repoInfo = await readJSON("https://api.github.com/repos/" + q.q);
+            return repoInfo.full_name?.toLowerCase() === q.q.toLowerCase() ? [project] : [];
+          }
+          return [
+            project,
+            ...(r.assets || [])
+              .filter(
+                (a) =>
+                  /\.(exe|msi|dmg|deb|pkg|AppImage|zip|rpm)$/i.test(a.name) &&
+                  a.browser_download_url?.startsWith("https://github.com/") &&
+                  compatible(q, a.name),
+              )
+              .slice(0, 6)
+              .map((a) => ({ ...item(a.name, a.browser_download_url, "installer"), size_bytes: a.size })),
+          ];
         },
         homebrew: async () => {
-          const name = (q.q.includes("/") ? q.aliases[0] || "" : q.q).toLowerCase();
+          const name = (
+            q.q.includes("/")
+              ? q.aliases[0] || aliases.at(-1) || ""
+              : aliases.find((t) => /^[a-z0-9-]+$/.test(t)) || q.q
+          ).toLowerCase();
           if (!/^[a-z0-9-]+$/.test(name)) return [];
           const v = await readJSON("https://formulae.brew.sh/api/cask/" + name + ".json");
           return v.token === name && v.url.startsWith("https://")
@@ -174,13 +242,40 @@ export function official(q) {
       };
     }
     case "book":
+      if (id?.type === "isbn")
+        return {
+          openlibrary: async () => {
+            const key = "ISBN:" + id.q;
+            const data = await readJSON(
+              "https://openlibrary.org/api/books?bibkeys=" + key + "&format=json&jscmd=data",
+            );
+            const book = data[key];
+            if (!book?.title || !/^\/books\/OL\d+M$/.test(book.key)) return [];
+            return [{ ...item(book.title, "https://openlibrary.org" + book.key), id_match: true }];
+          },
+        };
       return {
+        ...(catalog.books && env.ASSETS && { gutenberg: () => books(env.ASSETS, q) }),
         openlibrary: async () =>
           (
-            await readJSON("https://openlibrary.org/search.json?title=" + query + "&limit=6&fields=key,title")
+            await readJSON(
+              "https://openlibrary.org/search.json?q=" +
+                enc(aliases.find((t) => /^[A-Z]/.test(t)) || q.q) +
+                "&limit=8&fields=key,title,author_name,first_publish_year",
+            )
           ).docs
-            .filter((v) => matches(q, v.title) && v.key.startsWith("/works/"))
-            .map((v) => item(v.title, "https://openlibrary.org" + v.key)),
+            .filter(
+              (v) =>
+                typeof v.title === "string" &&
+                /^\/works\/OL\d+W$/.test(v.key) &&
+                (matchesTitle(q, v.title) ||
+                  v.author_name?.slice(0, 2).some((a) => matchesTitle(q, a + " " + v.title))),
+            )
+            .map((v) => ({
+              ...item(v.title, "https://openlibrary.org" + v.key),
+              author: v.author_name?.slice(0, 2).join(", ").slice(0, 150),
+              year: v.first_publish_year,
+            })),
         wikisource: async () =>
           (
             await readJSON(
@@ -189,10 +284,10 @@ export function official(q) {
                 "&format=json&srlimit=5",
             )
           ).query.search
-            .filter((v) => matches(q, v.title))
+            .filter((v) => matchesTitle(q, v.title))
             .map((v) => item(v.title, "https://zh.wikisource.org/?curid=" + v.pageid)),
         d2l: async () =>
-          matches(q, "动手学深度学习")
+          matchesTitle(q, "动手学深度学习")
             ? Array.from(
                 (await download("https://zh.d2l.ai/")).matchAll(
                   /href=["'](?:\.\/|\/)?(pdf\/[\w.-]+\.pdf)["']/g,
@@ -202,7 +297,17 @@ export function official(q) {
             : [],
       };
     case "paper":
+      if (id?.type === "arxiv") return { arxiv: () => preprints(env.DB, q) };
+      if (id?.type === "doi")
+        return {
+          crossref: async () => {
+            const { message } = await readJSON("https://api.crossref.org/works/" + enc(id.q));
+            if (!message.title?.[0] || message.DOI?.toLowerCase() !== id.q.toLowerCase()) return [];
+            return [{ ...item(message.title[0], "https://doi.org/" + id.q), id_match: true }];
+          },
+        };
       return {
+        arxiv: () => preprints(env.DB, q),
         crossref: async () =>
           (
             await readJSON("https://api.crossref.org/works?query.title=" + query + "&rows=5&select=title,DOI")

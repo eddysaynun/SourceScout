@@ -3,9 +3,10 @@ import json
 import os
 import threading
 import unittest
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 
+from benchmark_ui import BrowserServer
 from playwright.sync_api import expect, sync_playwright
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -113,11 +114,11 @@ class Fixture(SimpleHTTPRequestHandler):
 
 class WebTest(unittest.TestCase):
     def test_channels_and_search_without_health_polling(self):
-        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
+        with BrowserServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.shutdown)
             browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
-            page = browser.new_page()
+            page = browser.new_page(locale="zh-CN")
             requests = []
             page.on("request", lambda request: requests.append(request.url))
             page.clock.install()
@@ -147,14 +148,14 @@ class WebTest(unittest.TestCase):
 
     def test_home_layout_while_discovery_is_pending(self):
         """Hold each network response, then compare positions on either side of it."""
-        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
+        with BrowserServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.shutdown)
             browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
             for width in (390, 1440):
                 for state in ("loaded", "empty", "failed", "switched"):
                     with self.subTest(width=width, state=state):
-                        page = browser.new_page(viewport={"width": width, "height": 900})
+                        page = browser.new_page(locale="zh-CN", viewport={"width": width, "height": 900})
                         scripts, discovery = [], []
                         page.route("**/app.js", lambda route: scripts.append(route))
                         page.route("**/discover", lambda route: discovery.append(route))
@@ -199,15 +200,15 @@ class WebTest(unittest.TestCase):
             browser.close()
 
     def test_stream_and_filters(self):
-        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
+        with BrowserServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
             server.check = threading.Event()
             server.finish = threading.Event()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.shutdown)
             browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
-            page = browser.new_page(viewport={"width": 375, "height": 800})
+            page = browser.new_page(locale="zh-CN", viewport={"width": 375, "height": 800})
             page.goto(f"http://127.0.0.1:{server.server_port}")
-            expect(page.locator("#kinds button")).to_have_count(5)
+            expect(page.locator("#kinds button")).to_have_count(6)
             expect(page.locator("#recommendations")).to_be_visible()
             expect(page.locator("#picks [data-kind=film]")).to_have_count(8)
             expect(page.locator("#freshList")).to_contain_text("Verified")
@@ -252,7 +253,7 @@ class WebTest(unittest.TestCase):
             self.assertEqual(server.query["channels"], ["quark", "baidu"])
             self.assertEqual(server.web, "web")
             expect(rows).to_have_count(0)
-            page.locator("summary").press("Enter")
+            page.locator("#sources summary").press("Enter")
             expect(page.locator("#providers")).to_be_visible()
             server.check.set()
             expect(rows).to_have_count(1)

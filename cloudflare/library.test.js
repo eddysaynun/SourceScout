@@ -353,8 +353,76 @@ dbTest("link previews use only a live publication and encode text in HTML and me
   assert.ok(content.includes("专题 &quot;A&quot; &amp; &lt;B&gt; $&"));
   assert.ok(content.includes("书籍&lt;/template&gt;"));
   assert.doesNotMatch(content, /个人笔记|私人链接|private-code|private-fragment|user1@example.org/);
+  const localized = await worker.fetch(new Request(origin + "/s/" + release.public_id + "?lang=en"), {
+    DB,
+    ASSETS,
+  });
+  const rendered = await localized.text();
+  assert.match(rendered, /<html lang="en">/);
+  assert.match(rendered, /\d+ resources? by /);
+  assert.ok(rendered.includes("专题 &quot;A&quot; &amp; &lt;B&gt; $&"));
+  assert.doesNotMatch(rendered, /个人笔记|私人链接|private-code|private-fragment|user1@example.org/);
   await api("library/unpublish", ref(release));
   const after = await fetchPage();
   assert.equal(after.status, 404);
   assert.doesNotMatch(await after.text(), /书籍|入门/);
 });
+
+import { providerAvatar, validAvatar } from "./avatars.js";
+test("social photos are restricted to the verified provider's CDN and omit tracking data", () => {
+  const github = "https://avatars.githubusercontent.com/u/17?v=4&ignored=1";
+  const google = "https://lh3.googleusercontent.com/a-/A-B_22=s96-c?ignored=1";
+  const profile = (provider, picture) => ({ app_metadata: { provider }, user_metadata: { picture } });
+  assert.equal(
+    providerAvatar(profile("github", github)),
+    "https://avatars.githubusercontent.com/u/17?s=192&v=4",
+  );
+  assert.equal(
+    providerAvatar(profile("google", google)),
+    "https://lh3.googleusercontent.com/a-/A-B_22=s192-c",
+  );
+  assert.equal(
+    providerAvatar({ identities: [{ provider: "google", identity_data: { picture: google } }] }),
+    "https://lh3.googleusercontent.com/a-/A-B_22=s192-c",
+  );
+  assert.equal(providerAvatar(profile("email", github)), undefined);
+  assert.equal(providerAvatar(profile("google", github)), undefined);
+  for (const href of [
+    "http://lh3.googleusercontent.com/a/x",
+    "https://example.org/image",
+    "https://lh3.googleusercontent.com.example.org/a/p",
+    "data:image/svg+xml,x",
+    "javascript:void(0)",
+  ]) {
+    assert.equal(providerAvatar(profile("google", href)), undefined);
+    assert.equal(validAvatar(href), false);
+  }
+});
+
+dbTest(
+  "invalid or cross-account avatar changes never update the name or public releases",
+  async (api, db) => {
+    for (const value of [
+      "",
+      {},
+      false,
+      "data:image/jpeg;base64,/9j/2Q==",
+      "data:image/jpeg;base64," + "A".repeat(46000),
+    ]) {
+      await api("auth/profile", { name: "不应保存", avatar: value }, 400);
+    }
+    await api("auth/profile", { name: "不应保存", avatar: null }, 409, owner, { "X-Account": "other" });
+    const { user } = await api("auth/session");
+    assert.equal(user.name, "测试用户");
+    await db
+      .prepare("INSERT INTO avatars(owner,provider) VALUES(?,?)")
+      .bind(user.id, "https://avatars.githubusercontent.com/u/1234")
+      .run();
+    assert.ok((await api("auth/session")).user.avatar);
+    assert.equal((await api("auth/session", null, 200, guest)).user.avatar, undefined);
+    const saved = await api("library/save", { draft }, 201);
+    const pub = await api("library/publish", { ...ref(saved), listed: true });
+    for (const path of ["topics", "topics/" + pub.public_id, "shelves/" + user.shelf_id])
+      assert.doesNotMatch(JSON.stringify(await api(path, null, 200, null)), /avatar|githubusercontent/);
+  },
+);

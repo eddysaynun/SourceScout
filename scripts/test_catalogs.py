@@ -4,10 +4,26 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 import sync_catalogs
+from books import bucket, partition, words
 from sync_catalogs import parse, public_rows
 
 
 class CatalogTest(unittest.TestCase):
+    def test_public_book_shards(self):
+        self.assertEqual(224, bucket("bronte"))
+        self.assertEqual(492, bucket("charlotte"))
+        self.assertEqual(["紅樓", "樓夢", "bronte"], list(words("紅樓夢 Brontë!")))
+        row = {"Text#": "12", "Type": "Text", "Title": " Jane   Eyre ",
+               "Authors": "Brontë, Charlotte, 1816-1855", "Language": "en"}
+        shards, count = partition([
+            row, row, dict(row, **{"Text#": "15", "Type": "Audio"}),
+            dict(row, **{"Text#": "16", "Title": "紅樓夢", "Authors": "Anonymous", "Language": "zh"}),
+        ])
+        self.assertEqual(count, 2)
+        for key in ("charlotte", "bronte", "jane", "eyre"):
+            self.assertEqual([[12, "Jane Eyre", "Charlotte Brontë", "en"]], shards[bucket(key)][key])
+        self.assertEqual([[16, "紅樓夢", "", "zh"]], shards[bucket("紅樓")]["紅樓"])
+
     def test_slow_catalog_keeps_previous(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(sync_catalogs, "DEST", Path(tmp)):
             old = Path(tmp) / "casks.jsonl"

@@ -1,3 +1,4 @@
+import { t as tr } from "./i18n.js";
 import { $, el, icon } from "./ui.js";
 
 export let user = null;
@@ -16,15 +17,15 @@ export async function request(path, body, account) {
       signal: AbortSignal.timeout(15000),
     });
   } catch {
-    throw Error("暂时无法连接，请检查网络后重试。");
+    throw Error(tr("暂时无法连接，请检查网络后重试。"));
   }
   const data = await response.json().catch(() => null);
   if (response.status === 401 && user && account === user.id) {
     $("editor").close();
     setUser(null);
-    toast("登录已过期，请重新登录。");
+    toast(tr("登录已过期，请重新登录。"));
   }
-  if (!response.ok || data === null) throw Error(data?.error || "服务暂时不可用，请稍后重试。");
+  if (!response.ok || data === null) throw Error(tr(data?.error) || tr("服务暂时不可用，请稍后重试。"));
   return data;
 }
 
@@ -32,8 +33,16 @@ export function setUser(next, broadcast = true) {
   const changed = next?.id !== user?.id;
   user = next;
   const button = $("account");
-  button.textContent = next ? Array.from(next.name)[0] : "登录";
-  button.title = next ? next.name + " · 账号设置" : "登录或注册";
+  button.textContent = next ? Array.from(next.name)[0] : tr("登录");
+  if (next?.avatar) {
+    const img = new Image(36, 36);
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    img.onerror = () => img.remove();
+    img.src = next.avatar;
+    button.append(img);
+  }
+  button.title = next ? next.name + tr(" · 账号设置") : tr("登录或注册");
   button.setAttribute("aria-label", button.title);
   button.classList.toggle("signed", !!next);
   if (changed) {
@@ -87,6 +96,7 @@ export async function initAccount() {
       const lib = await load();
       const item = await lib.finishLogin(params);
       if (item?.topicId) await lib.copyTopic(item.topicId);
+      else if (item?.items) await lib.addResources(item.items);
       else if (item) await lib.addResource(item);
     } catch (e) {
       toast(e.message);
@@ -127,7 +137,7 @@ async function load() {
       css.onerror = () => {
         styles = null;
         css.remove();
-        reject(Error("样式加载失败。"));
+        reject(Error(tr("样式加载失败。")));
       };
     });
     document.head.append(css);
@@ -139,21 +149,21 @@ async function load() {
 export async function openLibrary() {
   const path = location.href;
   const root = $("workspace");
-  root.replaceChildren(el("p", "正在打开…", "loading"));
+  root.replaceChildren(el("p", tr("正在打开…"), "loading"));
   try {
     const lib = await load();
     if (location.href === path) await lib.renderPage();
   } catch {
-    if (location.href === path) root.replaceChildren(el("p", "加载失败，请刷新重试。"));
+    if (location.href === path) root.replaceChildren(el("p", tr("加载失败，请刷新重试。")));
   }
 }
 
 let saved = new Set(),
   marksFreshUntil = 0,
   marksTask;
-function mark(button) {
+export function mark(button) {
   const active = saved.has(button.dataset.link);
-  button.title = active ? "已收藏，编辑或另存" : "收藏到知识库";
+  button.title = active ? tr("已收藏，编辑或另存") : tr("收藏到知识库");
   button.setAttribute("aria-label", button.title);
   button.setAttribute("aria-pressed", String(active));
 }
@@ -173,7 +183,7 @@ export function bookmark(url, title, kind, details = {}) {
       const lib = await load();
       await lib.addResource({ title, url, kind, ...details });
     } catch (error) {
-      toast(error.message || "加载失败，请重试。");
+      toast(error.message || tr("加载失败，请重试。"));
     }
   };
   return button;
@@ -193,3 +203,13 @@ export async function syncBookmarks() {
   marksTask = task;
   return task;
 }
+
+export async function collectSelection(items) {
+  try {
+    await (await load()).addResources(items);
+  } catch (error) {
+    toast(error.message || tr("加载失败，请重试。"));
+  }
+}
+
+document.addEventListener("languagechange", () => setUser(user, false));

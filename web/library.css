@@ -37,8 +37,8 @@
   background: var(--paper);
   border: 1px solid var(--line);
   color: var(--copy);
-  border-radius: 10px;
-  font-size: 14px;
+  border-radius: 22px;
+  font-size: 0.875rem;
   font-weight: 550;
   white-space: nowrap;
   min-height: 40px;
@@ -50,11 +50,11 @@
 .btn.primary,
 .btn.destructive {
   color: white;
-  background: #365ce1;
+  background: var(--accent-fill);
   border-color: transparent;
 }
 .btn.primary:not(:disabled):hover {
-  background: #284cc7;
+  background: color-mix(in srgb, var(--accent-fill), black 10%);
   color: white;
 }
 .btn.destructive,
@@ -64,7 +64,8 @@
 }
 .btn:disabled,
 .btn[aria-busy="true"] {
-  opacity: 0.55;
+  background: var(--bg-2);
+  color: var(--soft);
   cursor: default;
 }
 .btn.plain {
@@ -91,11 +92,11 @@ body:has(#editor[open]) {
   color: var(--ink);
   padding: 0;
   border: 0;
-  border-radius: 20px;
+  border-radius: 24px;
   width: min(500px, 94vw);
   max-width: none;
   max-height: 92dvh;
-  background: var(--paper);
+  background: var(--bg-elevated);
   box-shadow: 0 18px 75px #10235c30;
 }
 #editor::backdrop {
@@ -113,7 +114,7 @@ body:has(#editor[open]) {
   justify-content: space-between;
 }
 .sheetHead h2 {
-  font-size: 20px;
+  font-size: 1.25rem;
   letter-spacing: -0.4px;
 }
 .sheetHead .icon {
@@ -137,7 +138,7 @@ body:has(#editor[open]) {
 .field {
   gap: 6px;
   font-weight: 550;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--copy);
   flex: 1;
 }
@@ -149,7 +150,7 @@ body:has(#editor[open]) {
   font-weight: 400;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  font-size: 14px;
+  font-size: 0.875rem;
   border-radius: 10px;
   min-height: 42px;
   width: 100%;
@@ -172,12 +173,13 @@ body:has(#editor[open]) {
 }
 .toggle {
   color: var(--copy);
-  font-size: 13px;
+  font-size: 0.8125rem;
   min-height: 29px;
 }
 .sheetFoot {
   justify-content: end;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .sheetFoot .primary {
   padding-inline: 22px;
@@ -186,7 +188,7 @@ body:has(#editor[open]) {
 .alert,
 .loading {
   color: var(--soft);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .alert {
   color: var(--red);
@@ -195,36 +197,28 @@ body:has(#editor[open]) {
 .hint:empty {
   display: none;
 }
-#editor.accountSheet {
-  width: min(400px, 94vw);
-}
-.accountSheet .sheetFoot {
-  flex-direction: column;
-  align-items: stretch;
-}
-.providers {
-  border-top: 1px solid var(--line);
-  padding-top: 16px;
-  margin-top: 4px;
-}
-.providers button {
-  flex: 1;
-  gap: 10px;
-  padding-inline: 12px;
-}
-.providers img {
-  object-fit: contain;
-}
 @media (max-width: 600px) {
   #editor .sheet {
     padding: 16px 18px;
     gap: 14px;
   }
   #editor .field :is(input, textarea, select) {
-    font-size: 16px;
+    font-size: 1rem;
   }
   .sheetFoot .btn {
     padding-inline: 10px;
+  }
+  #editor[open] {
+    margin: auto auto 0;
+    width: min(100%, 560px);
+    border-radius: 24px 24px 0 0;
+    animation: sheet-in var(--motion);
+  }
+  #editor .sheet {
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  .sheetFoot .btn {
+    white-space: normal;
   }
 }
 
@@ -240,7 +234,7 @@ body:has(#editor[open]) {
   max-height: calc(100vh - 48px);
   overflow-y: auto;
   color: var(--copy);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .railItem,
 .railHead,
@@ -269,7 +263,7 @@ body:has(#editor[open]) {
   white-space: nowrap;
 }
 .railItem small {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 #workspace .railItem[aria-current] {
@@ -279,7 +273,7 @@ body:has(#editor[open]) {
 }
 .railHead {
   justify-content: space-between;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--soft);
   margin-top: 18px;
   padding: 9px 4px 0 14px;
@@ -319,7 +313,7 @@ body:has(#editor[open]) {
 .publishState,
 .publishState a {
   color: var(--soft);
-  font-size: 13px;
+  font-size: 0.8125rem;
   gap: 6px;
 }
 #workspace .publishState a {
@@ -357,7 +351,7 @@ body:has(#editor[open]) {
 }
 .meta,
 .listStatus {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--soft);
   gap: 6px 14px;
 }
@@ -415,7 +409,7 @@ body:has(#editor[open]) {
   display: inline-flex;
   align-items: center;
   max-width: 100%;
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 620;
 }
 .resourceTitle svg {
@@ -428,7 +422,7 @@ body:has(#editor[open]) {
 }
 .resourceBody .meta {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 #workspace .inCollection,
 #workspace .author {
@@ -464,7 +458,7 @@ body:has(#editor[open]) {
   margin-top: 8px;
   color: var(--blue);
   gap: 4px 14px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .tag {
   text-align: left;
@@ -491,7 +485,7 @@ body:has(#editor[open]) {
   text-align: center;
 }
 .shelfEmpty h2 {
-  font-size: 22px;
+  font-size: 1.375rem;
   font-weight: 650;
 }
 .shelfEmpty p {
@@ -526,7 +520,7 @@ body:has(#editor[open]) {
   margin: auto;
 }
 #workspace .back {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--soft);
   margin-bottom: 22px;
   gap: 6px;
@@ -544,7 +538,7 @@ body:has(#editor[open]) {
   padding: 26px 0;
 }
 .topicLink h2 {
-  font-size: 19px;
+  font-size: 1.1875rem;
   margin-bottom: 5px;
 }
 .topicLink .bookIcon {
@@ -568,7 +562,7 @@ body:has(#editor[open]) {
 .preview h3 {
   margin: 12px 0 3px;
   color: var(--ink);
-  font-size: 18px;
+  font-size: 1.125rem;
 }
 .preview p {
   white-space: pre-wrap;
@@ -635,7 +629,7 @@ body:has(#editor[open]) {
   }
   #workspace .librarySearch input,
   #workspace .directory input {
-    font-size: 16px;
+    font-size: 1rem;
     max-width: none;
   }
   .shelfHead {
@@ -646,7 +640,7 @@ body:has(#editor[open]) {
     gap: 6px;
   }
   .btn {
-    font-size: 13px;
+    font-size: 0.8125rem;
     padding: 8px 11px;
   }
   #workspace .resource,
@@ -674,7 +668,7 @@ body:has(#editor[open]) {
   }
   .resourceTitle {
     align-self: center;
-    font-size: 15px;
+    font-size: 0.9375rem;
   }
   .entryActions {
     grid-column: 3;
@@ -688,19 +682,269 @@ body:has(#editor[open]) {
     height: 48px;
   }
   .topicLink h2 {
-    font-size: 17px;
+    font-size: 1.0625rem;
   }
-}
-.authLinks {
-  display: flex;
-  justify-content: space-between;
-}
-.authLinks .forgot {
-  color: var(--soft);
 }
 .switcher {
   margin-right: auto;
 }
-.field textarea[aria-label="链接清单"] {
+.field .batchLinks {
   min-height: 155px;
+}
+.batchPreview {
+  max-height: 28dvh;
+  overflow: auto;
+  flex: none;
+}
+.batchPreview > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-block: 8px;
+  border-top: 1px solid var(--line);
+}
+.batchPreview svg {
+  color: var(--blue);
+}
+.batchPreview small {
+  margin-left: auto;
+  color: var(--soft);
+  max-width: 44%;
+}
+.avatarPicker {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+}
+.portrait {
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  background: var(--tint);
+  color: var(--blue);
+  font-weight: 650;
+  font-size: 1.75rem;
+  width: 78px;
+  height: 78px;
+  flex: none;
+  border-radius: 50%;
+}
+.portrait:not(:has(canvas)) {
+  cursor: pointer;
+}
+.portrait canvas {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.portrait canvas:active {
+  cursor: grabbing;
+}
+.portrait:focus-within {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}
+.cropTools {
+  min-width: 0;
+  flex: 1;
+}
+.cropTools .inline {
+  gap: 0 15px;
+}
+.cropTools .linkButton + .linkButton,
+.cropNotice {
+  font-size: 0.75rem;
+  color: var(--soft);
+}
+.cropTools input {
+  display: block;
+  width: 100%;
+  max-width: 195px;
+  margin: 3px 0;
+}
+
+@media (max-width: 899px) {
+  #workspace :is(button, .btn, .back, .resourceTitle, input, select),
+  #editor :is(button, .toggle, .field input, .field select, .cropTools input) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  #workspace :is(input, select),
+  #editor .field :is(input, textarea, select) {
+    font-size: 1rem;
+  }
+  #editor :is(.field, .hint, .toggle, .alert),
+  #workspace :is(.meta, .listStatus) {
+    font-size: 0.875rem;
+  }
+}
+
+/* Keep the whole account sheet scrollable, including every way to sign in. */
+#editor.accountSheet {
+  width: min(420px, 94vw);
+}
+#editor.accountSheet .sheet {
+  gap: 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 26px 32px 18px;
+  scroll-padding-block: 20px;
+}
+.accountSheet .sheet > * {
+  flex: none;
+}
+.accountSheet .sheetHead h2 {
+  font-size: 1.625rem;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  font-weight: 650;
+}
+.accountSheet .sheetHead .icon {
+  background: var(--bg-2);
+  margin-right: 0;
+}
+.accountSheet .fields {
+  overflow: visible;
+  padding: 0;
+  margin: 0;
+  gap: 2px;
+}
+.credential {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 14px;
+  min-height: 58px;
+  color: var(--blue);
+}
+.credential::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 34px;
+  border-bottom: 1px solid var(--line);
+}
+.credential:has(input:focus)::after {
+  border-bottom: 2px solid var(--blue);
+}
+.credential:has(input[aria-invalid])::after {
+  border-color: var(--red);
+}
+.credential input {
+  min-height: 52px;
+  flex: 1;
+  outline: none;
+  font-size: 1rem;
+  color: var(--ink);
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.credential input::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+.credential .reveal {
+  color: var(--soft);
+}
+.accountSheet .sheetFoot {
+  flex-flow: column nowrap;
+  align-items: stretch;
+  gap: 14px;
+}
+#editor.accountSheet .primary,
+#editor .providers .btn {
+  min-height: 50px;
+  font-size: 1rem;
+  border-radius: 15px;
+  white-space: normal;
+}
+.accountSheet .linkButton {
+  font-weight: 500;
+  font-size: 0.875rem;
+}
+.accountSheet .forgot {
+  align-self: flex-end;
+}
+.authDivider {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 0.8125rem;
+  color: var(--soft);
+  margin-block: 2px;
+}
+.authDivider::before,
+.authDivider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.providers {
+  justify-content: center;
+  gap: 14px;
+}
+.providers .btn {
+  flex: 1;
+  max-width: 50%;
+  background: transparent;
+}
+.providers img,
+.providers svg {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+.authLinks {
+  text-align: center;
+}
+.accountSheet .avatarPicker {
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.accountSheet .portrait:not(:has(canvas)) {
+  height: 44px;
+  width: 44px;
+  font-size: 1.125rem;
+}
+.accountSheet .portrait svg {
+  width: 21px;
+}
+.accountSheet .hint,
+.accountSheet .alert {
+  line-height: 1.5;
+  font-size: 0.875rem;
+}
+.accountSheet .hint:not(:empty) {
+  margin-block: 6px;
+}
+@media (max-width: 600px) {
+  #editor.accountSheet[open] {
+    width: 100%;
+    margin-bottom: var(--keyboard-inset, 0px);
+    max-height: calc(var(--visible-height, 100dvh) - max(12px, env(safe-area-inset-top)));
+    border-radius: 30px 30px 0 0;
+  }
+  #editor.accountSheet .sheet {
+    max-height: inherit;
+    padding: 20px clamp(20px, 6.5vw, 30px) calc(12px + env(safe-area-inset-bottom));
+    gap: 14px;
+  }
+}
+@media (max-height: 650px) {
+  #editor.accountSheet .sheet,
+  .accountSheet .sheetFoot {
+    gap: 10px;
+  }
+  .credential {
+    min-height: 50px;
+  }
+}
+@media (forced-colors: active) {
+  .credential input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 0;
+  }
 }

@@ -84,3 +84,9 @@ CREATE TABLE IF NOT EXISTS collections(
 );
 CREATE INDEX IF NOT EXISTS my_collections ON collections(owner,updated DESC);
 CREATE INDEX IF NOT EXISTS public_collections ON collections(published_at DESC,public_id DESC) WHERE listed=1;
+
+-- Keep uploads out of ordinary library/session ownership queries.
+CREATE TABLE IF NOT EXISTS avatars(
+  owner TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT, custom TEXT
+);

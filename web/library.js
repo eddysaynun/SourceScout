@@ -1,3 +1,4 @@
+import { t as tr, locale, count as quantity, english } from "./i18n.js";
 import { $, el, icon } from "./ui.js";
 import { request, getSession, user, toast, bookmark, syncBookmarks } from "./library-entry.js";
 import { account } from "./account.js";
@@ -5,6 +6,7 @@ import { readLibrary, mutate } from "./library-store.js";
 import {
   editCollection,
   editResource,
+  collectBatch,
   publish,
   button,
   anchor,
@@ -19,7 +21,7 @@ export { account, finishLogin } from "./account.js";
 const root = $("workspace");
 const localURL = (id) => "#library/" + id;
 let navigation = 0;
-const date = (t) => new Date(t * 1000).toLocaleDateString("zh-CN");
+const date = (seconds) => new Date(seconds * 1000).toLocaleDateString(locale());
 const glyph = (key, n = 21) => {
   const span = el("span", "", "bookIcon");
   span.dataset.kind = key;
@@ -29,6 +31,10 @@ const glyph = (key, n = 21) => {
 
 export async function addResource(item) {
   await account(() => editResource(item), item);
+}
+
+export async function addResources(items) {
+  await account(async () => collectBatch(items, await readLibrary()), { items });
 }
 
 function update() {
@@ -65,15 +71,15 @@ export async function renderPage() {
   try {
     let content, title;
     if (route === "library") {
-      title = "我的知识库";
+      title = tr("我的知识库");
       await getSession();
       if (!active()) return;
       if (!user) {
         content = empty(
-          "我的知识库",
-          "登录后即可收藏资源、记录笔记，在不同设备上整理专题。",
-          button("登录或注册", () => account(), "btn primary"),
-          anchor("浏览公开专题", "#topics", "btn"),
+          tr("我的知识库"),
+          tr("登录后即可收藏资源、记录笔记，在不同设备上整理专题。"),
+          button(tr("登录或注册"), () => account(), "btn primary"),
+          anchor(tr("浏览公开专题"), "#topics", "btn"),
         );
       } else {
         const rows = await readLibrary();
@@ -87,7 +93,7 @@ export async function renderPage() {
         title = row?.draft.title || title;
       }
     } else if (route === "topics") {
-      title = "公开专题";
+      title = tr("公开专题");
       content = directory(await request("topics"));
     } else if (route === "topic" || route === "shelf") {
       const initial = $("sharedTopic");
@@ -99,7 +105,9 @@ export async function renderPage() {
             ? guide(id)
             : await request("topics/" + encodeURIComponent(id));
       initial?.remove();
-      if (doc.error) throw Error(doc.error);
+      if (doc.error) throw Error(tr(doc.error));
+      if (route === "shelf" && english && doc.entries?.[0]?.author)
+        doc.title = doc.entries[0].author + "’s Library";
       title = doc.title;
       content = route === "shelf" ? shelf(doc, id) : publicView(doc, id);
     } else return;
@@ -111,7 +119,7 @@ export async function renderPage() {
     if (active()) {
       document.title = "SourceScout";
       root.replaceChildren(
-        empty(e.message, "", button("重试", renderPage, "btn"), anchor("公开专题", "#topics", "btn")),
+        empty(e.message, "", button(tr("重试"), renderPage, "btn"), anchor(tr("公开专题"), "#topics", "btn")),
       );
     }
   }
@@ -119,7 +127,7 @@ export async function renderPage() {
 
 function rail(rows, selected) {
   const aside = el("aside", "", "rail");
-  aside.setAttribute("aria-label", "知识库目录");
+  aside.setAttribute("aria-label", tr("知识库目录"));
   function choice(label, key, count, symbol) {
     const a = anchor("", key ? localURL(key) : "#library", "railItem");
     a.title = label;
@@ -128,15 +136,15 @@ function rail(rows, selected) {
     aside.append(a);
   }
   choice(
-    "全部资源",
+    tr("全部资源"),
     undefined,
     rows.reduce((n, r) => n + r.draft.items.length, 0),
     "library",
   );
   const head = el("div", "", "railHead");
   head.append(
-    "我的专题",
-    iconButton("新建专题", "plus", () => editCollection()),
+    tr("我的专题"),
+    iconButton(tr("新建专题"), "plus", () => editCollection()),
   );
   aside.append(head);
   for (const r of rows) choice(r.draft.title, r.id, r.draft.items.length, r.public_id ? "web" : "folder");
@@ -149,37 +157,41 @@ function libraryView(rows, row) {
   const name = el("div", "", "headingLine");
   const controls = el("div", "", "inline actions");
   const add = () => editResource(null, row);
-  name.append(el("h1", row ? row.draft.title : "全部资源"));
+  name.append(el("h1", row ? row.draft.title : tr("全部资源")));
   if (row) {
-    name.append(iconButton("编辑专题", "edit", () => editCollection(row)));
+    name.append(iconButton(tr("编辑专题"), "edit", () => editCollection(row)));
     controls.append(
       button(
-        !row.public_id ? "发布" : row.published_revision !== row.revision ? "更新发布" : "管理发布",
+        !row.public_id
+          ? tr("发布")
+          : row.published_revision !== row.revision
+            ? tr("更新发布")
+            : tr("管理发布"),
         () => publish(row),
         "btn",
         "share",
       ),
     );
   } else if (rows.some((c) => c.listed)) {
-    const home = anchor("公开主页", "#shelf/" + user.shelf_id, "btn");
+    const home = anchor(tr("公开主页"), "#shelf/" + user.shelf_id, "btn");
     home.prepend(icon("web", 16));
     controls.append(home);
   }
-  controls.append(button("添加资源", add, "btn primary", "plus"));
+  controls.append(button(tr("添加资源"), add, "btn primary", "plus"));
   head.append(name, controls);
   page.append(head);
   if (row) {
     if (row.draft.description) page.append(el("p", row.draft.description, "intro"));
     const state = el("div", "", "inline publishState");
     if (row.public_id) {
-      const a = anchor(row.listed ? "查看公开专题" : "查看链接分享页", "#topic/" + row.public_id);
+      const a = anchor(row.listed ? tr("查看公开专题") : tr("查看链接分享页"), "#topic/" + row.public_id);
       a.prepend(icon("web", 15));
       state.append(
         a,
-        iconButton("复制分享链接", "copy", () => copy(topicURL(row.public_id))),
+        iconButton(tr("复制分享链接"), "copy", () => copy(topicURL(row.public_id))),
       );
-      if (row.published_revision !== row.revision) state.append(el("span", "有未发布的更改", "warn"));
-    } else state.append(icon("lock", 14), "仅自己可见");
+      if (row.published_revision !== row.revision) state.append(el("span", tr("有未发布的更改"), "warn"));
+    } else state.append(icon("lock", 14), tr("仅自己可见"));
     page.append(state);
   }
   const entries = (row ? [row] : rows).flatMap((c) =>
@@ -188,10 +200,10 @@ function libraryView(rows, row) {
   if (!entries.length) {
     page.append(
       empty(
-        row ? "专题里还没有资源" : "从第一条资源开始",
-        "在搜索结果中点击书签，也可以直接添加链接。",
-        anchor("去搜索", "#search", "btn"),
-        anchor("浏览公开专题", "#topics", "btn"),
+        row ? tr("专题里还没有资源") : tr("从第一条资源开始"),
+        tr("在搜索结果中点击书签，也可以直接添加链接。"),
+        anchor(tr("去搜索"), "#search", "btn"),
+        anchor(tr("浏览公开专题"), "#topics", "btn"),
       ),
     );
   } else {
@@ -239,34 +251,34 @@ function resourceList(entries, mode, checks = [], previous = null) {
   const find = el("label", "", "librarySearch");
   const q = el("input");
   q.type = "search";
-  q.placeholder = mode === "all" ? "搜索全部资源、标签和笔记" : "搜索此专题";
+  q.placeholder = mode === "all" ? tr("搜索全部资源、标签和笔记") : tr("搜索此专题");
   q.setAttribute("aria-label", q.placeholder);
   find.append(icon("search", 18), q);
   const kind = el("select");
-  kind.setAttribute("aria-label", "按类别筛选");
-  kind.add(new Option("全部类别", ""));
+  kind.setAttribute("aria-label", tr("按类别筛选"));
+  kind.add(new Option(tr("全部类别"), ""));
   const tag = el("select");
-  tag.setAttribute("aria-label", "按标签筛选");
-  tag.add(new Option("全部标签", ""));
+  tag.setAttribute("aria-label", tr("按标签筛选"));
+  tag.add(new Option(tr("全部标签"), ""));
   const tags = new Set(),
     kinds = new Set();
   for (const e of entries) {
     const i = e.item;
     e.host = new URL(i.url).hostname.replace(/^www\./, "");
-    e.key = [i.title, i.note, ...i.tags, i.url, categories[i.kind], e.row?.draft.title]
+    e.key = [i.title, i.note, ...i.tags, i.url, tr(categories[i.kind]), e.row?.draft.title]
       .join(" ")
       .toLowerCase();
     kinds.add(i.kind);
     i.tags.forEach((t) => tags.add(t));
   }
-  for (const k of kinds) kind.add(new Option(categories[k], k));
-  for (const t of [...tags].sort((a, b) => a.localeCompare(b, "zh-CN"))) tag.add(new Option(t, t));
+  for (const k of kinds) kind.add(new Option(tr(categories[k]), k));
+  for (const t of [...tags].sort((a, b) => a.localeCompare(b, locale()))) tag.add(new Option(t, t));
   tag.hidden = !tags.size;
   const count = el("span", "", "meta");
   count.setAttribute("role", "status");
   const status = el("div", "", "inline listStatus");
   const clear = button(
-    "清除筛选",
+    tr("清除筛选"),
     () => {
       q.value = kind.value = tag.value = "";
       failed = false;
@@ -286,7 +298,7 @@ function resourceList(entries, mode, checks = [], previous = null) {
   status.append(count, dead, clear);
   filter.append(find, kind, tag);
   const list = el("div", "", "entries");
-  const more = button("显示更多", () => draw(limit + 40), "linkButton loadMore");
+  const more = button(tr("显示更多"), () => draw(limit + 40), "linkButton loadMore");
   container.append(filter, status, list, more);
   let limit = 40;
   if (previous) {
@@ -312,9 +324,9 @@ function resourceList(entries, mode, checks = [], previous = null) {
     );
     const filtered = terms.length || kind.value || tag.value || failed;
     clear.hidden = !filtered;
-    count.textContent = (filtered ? subset.length + " / " : "") + entries.length + " 条资源";
+    count.textContent = (filtered ? subset.length + " / " : "") + quantity(entries.length, " 条资源");
     list.replaceChildren(...subset.slice(0, limit).map((e) => entryView(e, mode, choose)));
-    if (!subset.length) list.append(el("p", "没有匹配的资源", "noMatches"));
+    if (!subset.length) list.append(el("p", tr("没有匹配的资源"), "noMatches"));
     more.hidden = subset.length <= limit;
     dead.setAttribute("aria-pressed", String(failed));
   }
@@ -324,7 +336,7 @@ function resourceList(entries, mode, checks = [], previous = null) {
       entries[c.idx].check = c;
     }
     const bad = entries.filter((e) => broken(e.check?.state)).length;
-    dead.textContent = bad + " 条链接不可用";
+    dead.textContent = bad + tr(" 条链接不可用");
     dead.hidden = !bad;
     draw(limit);
   }
@@ -339,16 +351,16 @@ function entryView({ item, row, index, host, check }, mode, choose) {
   const title = external(item.title, item.url, "resourceTitle");
   title.append(icon("open", 14));
   const meta = el("div", "", "inline meta");
-  meta.append(el("span", categories[item.kind]), el("span", host));
+  meta.append(el("span", tr(categories[item.kind])), el("span", host));
   if (mode === "all") meta.append(anchor(row.draft.title, localURL(row.id), "inCollection"));
   if (item.private) {
-    const lock = el("span", "仅自己可见");
+    const lock = el("span", tr("仅自己可见"));
     lock.prepend(icon("lock", 13));
     meta.append(lock);
   }
-  if (check && states[check.state]) {
-    const label = el("span", states[check.state], broken(check.state) ? "fail" : "");
-    label.title = "上次检测 " + new Date(check.checked * 1000).toLocaleString("zh-CN");
+  if (check && tr(states[check.state])) {
+    const label = el("span", tr(states[check.state]), broken(check.state) ? "fail" : "");
+    label.title = tr("上次检测 ") + new Date(check.checked * 1000).toLocaleString(locale());
     meta.append(label);
   }
   body.append(title, meta);
@@ -357,10 +369,10 @@ function entryView({ item, row, index, host, check }, mode, choose) {
     body.append(note);
     if (item.note.length > 240 || item.note.split("\n").length > 4) {
       const toggle = button(
-        "展开笔记",
+        tr("展开笔记"),
         () => {
           const folded = note.classList.toggle("folded");
-          toggle.textContent = folded ? "展开笔记" : "收起笔记";
+          toggle.textContent = folded ? tr("展开笔记") : tr("收起笔记");
           toggle.setAttribute("aria-expanded", String(!folded));
         },
         "linkButton",
@@ -378,7 +390,7 @@ function entryView({ item, row, index, host, check }, mode, choose) {
   if (broken(check?.state) && item.kind !== "web") {
     body.append(
       button(
-        "找替代资源",
+        tr("找替代资源"),
         () => {
           location.hash = "#search";
           document.dispatchEvent(new CustomEvent("findresource", { detail: item }));
@@ -391,28 +403,88 @@ function entryView({ item, row, index, host, check }, mode, choose) {
   const actions = el("div", "", "entryActions");
   if (mode === "collection" && index > 0)
     actions.append(
-      iconButton("移到最前", "arrow", async () => {
+      iconButton(tr("移到最前"), "arrow", async () => {
         const items = row.draft.items.slice();
         items.splice(index, 1);
         items.unshift(item);
         try {
           await mutate("save", row, { draft: { ...row.draft, items } });
           update();
-          toast("已移到最前");
+          toast(tr("已移到最前"));
         } catch (e) {
           toast(e.message);
         }
       }),
     );
-  actions.append(iconButton("复制链接", "copy", () => copy(item.url)));
+  actions.append(iconButton(tr("复制链接"), "copy", () => copy(item.url)));
   if (mode === "public")
     actions.append(bookmark(item.url, item.title, item.kind, { note: item.note, tags: item.tags }));
-  else actions.append(iconButton("编辑资源", "edit", () => editResource(item, row, index)));
+  else actions.append(iconButton(tr("编辑资源"), "edit", () => editResource(item, row, index)));
   entry.append(glyph(item.kind), body, actions);
   return entry;
 }
 
 const guides = new Map([
+  [
+    "books",
+    {
+      title: "创建数字书房",
+      description: "从开放书目选书，在本机整理电子书和阅读笔记。",
+      items: [
+        [
+          "book",
+          "Project Gutenberg",
+          "https://www.gutenberg.org/",
+          "先按作者或书名找一个版本，核对语言和格式。",
+          "图书",
+        ],
+        [
+          "software",
+          "calibre",
+          "https://calibre-ebook.com/",
+          "把书导入本地书库，按作者、系列或标签整理。",
+          "书库",
+        ],
+        [
+          "software",
+          "Zotero",
+          "https://www.zotero.org/",
+          "记录书目、版本和引用页码，方便写作时查找。",
+          "文献",
+        ],
+      ],
+    },
+  ],
+  [
+    "space",
+    {
+      title: "回到月球",
+      description: "从一张地球升起的照片出发，查找任务档案和月球地图。",
+      items: [
+        [
+          "media",
+          "Earthrise",
+          "https://images.nasa.gov/details/AS08-14-2383",
+          "观察月面边缘和地球的相对位置。",
+          "摄影",
+        ],
+        [
+          "media",
+          "Apollo 11",
+          "https://www.nasa.gov/mission/apollo-11/",
+          "沿着任务时间线查找登月时的影像和记录。",
+          "航天",
+        ],
+        [
+          "web",
+          "Moon Trek",
+          "https://trek.nasa.gov/moon/",
+          "在月球地形图上寻找静海和阿波罗 11 号着陆点。",
+          "月球",
+        ],
+      ],
+    },
+  ],
   [
     "transformer",
     {
@@ -478,8 +550,16 @@ function guide(id) {
   const data = guides.get(id);
   return {
     ...data,
+    title: tr(data.title),
+    description: tr(data.description),
     author: "SourceScout",
-    items: data.items.map(([kind, title, url, note, tag]) => ({ kind, title, url, note, tags: [tag] })),
+    items: data.items.map(([kind, title, url, note, tag]) => ({
+      kind,
+      title: tr(title),
+      url,
+      note: tr(note),
+      tags: [tr(tag)],
+    })),
   };
 }
 export async function copyTopic(id, doc) {
@@ -494,14 +574,14 @@ export async function copyTopic(id, doc) {
 }
 function publicView(doc, id) {
   const page = el("section", "", "publicReader");
-  const back = anchor("公开专题", "#topics", "back");
+  const back = anchor(tr("公开专题"), "#topics", "back");
   back.prepend(icon("back", 16));
   const head = el("div", "", "shelfHead");
   const actions = el("div", "", "inline actions");
   actions.append(
-    button("分享", () => copy(topicURL(id)), "btn", "share"),
+    button(tr("分享"), () => copy(topicURL(id)), "btn", "share"),
     button(
-      "收藏整个专题",
+      tr("收藏整个专题"),
       async () => {
         try {
           await copyTopic(id, doc);
@@ -516,7 +596,7 @@ function publicView(doc, id) {
   head.append(el("h1", doc.title), actions);
   const meta = el("p", "", "meta");
   const author = doc.shelf_id ? anchor(doc.author, "#shelf/" + doc.shelf_id, "author") : doc.author;
-  meta.append(author, doc.published_at ? "　更新于 " + date(doc.published_at) : "　站点精选");
+  meta.append(author, doc.published_at ? tr("　更新于 ") + date(doc.published_at) : tr("　站点精选"));
   page.append(back, head, meta);
   if (doc.description) page.append(el("p", doc.description, "intro"));
   const entries = doc.items.map((item, index) => ({ item, index }));
@@ -529,9 +609,8 @@ function topicLink(e, withAuthor = true) {
   const details = el("div");
   const meta =
     (withAuthor ? e.author + "　" : "") +
-    e.count +
-    " 条资源　" +
-    (e.published_at ? date(e.published_at) : "站点精选");
+    quantity(e.count, " 条资源　") +
+    (e.published_at ? date(e.published_at) : tr("站点精选"));
   details.append(el("h2", e.title), el("p", meta, "meta"));
   if (e.description) details.append(el("p", e.description, "intro"));
   if (e.tags.length) details.append(el("p", e.tags.map((t) => "#" + t).join("　"), "tags"));
@@ -540,10 +619,10 @@ function topicLink(e, withAuthor = true) {
 }
 function shelf(doc, id) {
   const page = el("section", "", "publicReader");
-  const back = anchor("公开专题", "#topics", "back");
+  const back = anchor(tr("公开专题"), "#topics", "back");
   back.prepend(icon("back", 16));
   const head = el("div", "", "shelfHead");
-  const share = button("分享主页", () => copy(location.origin + "/u/" + id), "btn", "share");
+  const share = button(tr("分享主页"), () => copy(location.origin + "/u/" + id), "btn", "share");
   head.append(el("h1", doc.title), share);
   const list = el("div", "", "topicsList");
   for (const entry of doc.entries) list.append(topicLink(entry, false));
@@ -555,10 +634,10 @@ function directory(batch) {
   const head = el("div", "", "shelfHead");
   const q = el("input");
   q.type = "search";
-  q.placeholder = "搜索专题、作者、标签或资源";
+  q.placeholder = tr("搜索专题、作者、标签或资源");
   q.maxLength = 100;
   q.setAttribute("aria-label", q.placeholder);
-  head.append(el("h1", "公开专题"), q);
+  head.append(el("h1", tr("公开专题")), q);
   const list = el("div", "", "topicsList");
   const first = batch;
   let entries = batch.entries.slice(),
@@ -580,7 +659,7 @@ function directory(batch) {
       if (id === requestId) more.disabled = false;
     }
   }
-  const more = button("加载更多专题", () => fetchPage(++requestId, true), "btn loadMore");
+  const more = button(tr("加载更多专题"), () => fetchPage(++requestId, true), "btn loadMore");
   function draw() {
     const term = q.value.trim().toLowerCase();
     const shown = entries.slice();
@@ -590,7 +669,7 @@ function directory(batch) {
         doc.title,
         doc.author,
         doc.description,
-        ...doc.items.flatMap((i) => [i.title, ...i.tags, categories[i.kind]]),
+        ...doc.items.flatMap((i) => [i.title, ...i.tags, tr(categories[i.kind])]),
       ]
         .join("\n")
         .toLowerCase()
@@ -606,7 +685,7 @@ function directory(batch) {
     }
     list.replaceChildren();
     for (const e of shown) list.append(topicLink(e));
-    if (!shown.length) list.append(el("p", "没有匹配的专题", "noMatches"));
+    if (!shown.length) list.append(el("p", tr("没有匹配的专题"), "noMatches"));
     more.hidden = !batch.before;
   }
   q.oninput = () => {

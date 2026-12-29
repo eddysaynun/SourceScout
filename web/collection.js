@@ -6,6 +6,7 @@ export const categories = {
   software: "软件",
   paper: "论文",
   model: "AI 模型",
+  media: "多媒体",
   web: "网页",
 };
 export const maxItems = 200;

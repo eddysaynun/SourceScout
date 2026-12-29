@@ -3,11 +3,13 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from sync_catalogs import DEST, PUBLIC, SOURCES
+from books import build_books
 
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = {
@@ -34,7 +36,7 @@ def record(name, row):
         channel = HOSTS.get(u.netloc)
         if not channel or not re.fullmatch(r"/s/[a-zA-Z0-9_-]{3,128}/?", u.path):
             return
-    key = "".join(c for c in title.lower() if c.isalnum())
+    key = "".join(c for c in unicodedata.normalize("NFKC", title).lower() if c.isalnum())
     return channel, key, title, "https://" + u.netloc + u.path
 
 
@@ -42,6 +44,7 @@ def build():
     if not DEST.exists():
         subprocess.run([sys.executable, str(ROOT / "scripts/sync_catalogs.py")], check=False)
     data, channels, counts = {}, {}, {}
+    titles = {k: {} for k in ("software", "paper", "model", "book")}
     for name in [*PUBLIC, *(repo.split("/")[0] for repo in SOURCES)]:
         path = DEST / (name + ".jsonl")
         if not path.exists():
@@ -55,6 +58,12 @@ def build():
             kind = row["kind"]
             channel, key, title, link = v
             data.setdefault(kind, []).append("\t".join((key, title, link, channel, source)))
+            # Optional on-device autocomplete vocabulary. Only public official
+            # titles, never links, share listings, search logs or personal data.
+            if channel == "official" and kind in titles and not re.search(r"https?://|[@?&=]", title, re.I):
+                suggestion = title.split(" ", 1)[0] if name == "casks" else title
+                if 2 <= len(suggestion) <= 150:
+                    titles[kind][suggestion] = None
             if channel != "official":
                 channels.setdefault(kind, set()).add(channel)
             counts[source] = counts.get(source, 0) + 1
@@ -82,10 +91,23 @@ def build():
             dict(source=source, part=n//50, content="\n".join(rows[n:n+50]))
             for source, rows in by_source.items() for n in range(0, len(rows), 50)
         ]
-    payload = dict(feeds=feeds, hosts=hosts, public=PUBLIC, repos=SOURCES,
+    public = ROOT / "web/generated"
+    public.mkdir(exist_ok=True)
+    try:
+        books = build_books(public)
+        print("Gutenberg text catalog", books)
+    except Exception as error:
+        books = 0
+        print("Gutenberg bulk index unavailable; using core catalogs:", error, file=sys.stderr)
+    blocks["media"] = []
+    payload = dict(books=books, feeds=feeds, hosts=hosts, public=PUBLIC, repos=SOURCES,
                    revision=revision, index=blocks, systems=systems,
                    channels={k: sorted(v) for k, v in channels.items()}, counts=counts)
     (output / "index.json").write_text(json.dumps(payload, ensure_ascii=False))
+    for kind, suggestions in titles.items():
+        (public / f"titles-{kind}.json").write_text(
+            json.dumps(list(suggestions), ensure_ascii=False, separators=(",", ":"))
+        )
     print("Cloud catalog entries", counts)
 
 

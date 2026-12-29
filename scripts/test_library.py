@@ -50,7 +50,7 @@ class Identity(BaseHTTPRequestHandler):
             cb = params["redirect_to"][0]
             assert cb.startswith(self.server.site + "/auth/callback")
             self.send_response(302)
-            self.send_header("Location", cb + ("&" if "?" in cb else "?") + urlencode({"code": "test-code"}))
+            self.send_header("Location", cb + ("&" if "?" in cb else "?") + urlencode({"code": params["provider"][0] + "-code"}))
             self.end_headers()
             return
         if self.path == "/auth/v1/user":
@@ -63,22 +63,33 @@ class Identity(BaseHTTPRequestHandler):
         if self.path.startswith("/auth/v1/logout"):
             return self.reply(None, 204)
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        provider = "email"
         if self.path.endswith("grant_type=pkce"):
-            assert data["code_verifier"] and data["auth_code"] == "test-code"
-            data = {"email": "oauth@example.com", "data": {"name": "云用户"}}
+            assert data["code_verifier"] and data["auth_code"] in ("github-code", "google-code", "email-code")
+            provider = data["auth_code"].split("-")[0]
+            if provider == "email":
+                data = {"email": "pending@example.com", "data": {"name": "小禾"}}
+            else:
+                data = {"email": "oauth@example.com", "data": {"name": "云用户"}}
+                if provider == "google":
+                    data["data"]["picture"] = "https://lh3.googleusercontent.com/a/example=s64-c"
+                else:
+                    data["data"]["avatar_url"] = "https://avatars.githubusercontent.com/u/123?v=4"
         email = data["email"]
-        if email == "pending@example.com":
+        if email == "pending@example.com" and not self.path.endswith("grant_type=pkce"):
             assert data["code_challenge"]
             if self.path.startswith("/auth/v1/resend"):
                 assert data["type"] == "signup"
                 return self.reply({"sent": True})
             assert self.path.startswith("/auth/v1/signup")
-            return self.reply({"id": "pending", "email": email, "email_confirmed_at": None})
+            assert set(data["data"]) == {"username"}
+            return self.reply({"id": email, "email": email, "email_confirmed_at": None})
         user = {
             "id": email,
             "email": email,
             "email_confirmed_at": "2026-01-01",
             "user_metadata": data.get("data", {}),
+            "app_metadata": {"provider": provider},
         }
         token = secrets.token_hex(32)
         self.server.users[token] = user
@@ -165,11 +176,17 @@ def submit(page):
     page.locator('#editor button[type="submit"]').click()
 
 
+def fill_new_password(page, english=False):
+    password = secrets.token_hex(16)
+    page.get_by_label("Password" if english else "密码", exact=True).fill(password)
+    page.get_by_label("Confirm password" if english else "确认密码", exact=True).fill(password)
+
+
 def register(page, name):
     page.get_by_text("注册新账号").click()
     page.get_by_label("昵称").fill(name)
     page.get_by_label("邮箱").fill(secrets.token_hex(6) + "@example.com")
-    page.get_by_label("密码").fill(secrets.token_hex(16))
+    fill_new_password(page)
     submit(page)
     expect(page.locator("#account")).to_have_text(name[0])
 
@@ -184,7 +201,7 @@ class LibraryTest(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def visit(self, route="", width=1280):
-        page = self.browser.new_context(viewport={"width": width, "height": 850}).new_page()
+        page = self.browser.new_context(locale="zh-CN", viewport={"width": width, "height": 850}).new_page()
         page.set_default_timeout(7000)
         self.addCleanup(page.context.close)
         errors = []
@@ -226,7 +243,8 @@ class LibraryTest(unittest.TestCase):
         register(reader, "大西瓜")
         expect(reader.locator("#modalTitle")).to_have_text("复制到我的知识库")
         submit(reader)
-        expect(reader.locator(".resource")).to_have_count(1)
+        reader.wait_for_url("**/#library/*")
+        expect(reader.locator(".reading .resource")).to_have_count(1)
         self.assertNotEqual(reader.url, p.url)
         reader.goto(self.base + "/#topic/transformer")
         reader.get_by_role("button", name="收藏整个专题").click()
@@ -302,9 +320,65 @@ class LibraryTest(unittest.TestCase):
         p.click("a[href='#search']")
         expect(p.locator("#q")).to_have_value("新书")
 
+    def test_bilingual_private_batch_save_and_duplicate_skip(self):
+        p = self.visit("?lang=en", 320)
+        posts = []
+        p.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+
+        def paste(text):
+            p.fill("#q", text)
+            p.click("#form .submit")
+            expect(p.locator("#progress")).to_have_text("Local link")
+            if p.locator("#selection").is_hidden():
+                p.click("#selectMode")
+            p.locator(".choose").check()
+
+        first = "https://drive.google.com/file/d/GoogleDrive123456/view"
+        second = "https://www.dropbox.com/scl/fi/Dropbox123/manual.pdf?rlkey=local"
+        third = "https://youtu.be/abcdefghijk"
+        paste(first)
+        paste(second)
+        self.assertFalse(posts)
+        expect(p.locator("#review")).to_have_attribute("aria-label", "Selected · 2")
+        p.click("#saveBatch")
+        p.get_by_text("Create an Account").click()
+        p.get_by_label("Display name").fill("A Reader")
+        p.get_by_label("Email", exact=True).fill(secrets.token_hex(6) + "@example.com")
+        fill_new_password(p, english=True)
+        submit(p)
+        expect(p.locator("#modalTitle")).to_have_text("Save Selection")
+        expect(p.locator(".batchPreview > div")).to_have_count(2)
+        expect(p.locator("#editor input[type=checkbox]")).to_be_checked()
+        p.get_by_label("New collection title").fill("Sources")
+        p.get_by_label("Tags for all items").fill("sample, draft")
+        submit(p)
+        expect(p.locator("#selection")).to_be_hidden()
+        expect(p.locator("#toast")).to_contain_text("Saved 2 resources")
+        self.assertEqual(1, sum(url.endswith("/api/library/save") for url in posts))
+        paste(second)
+        paste(third)
+        p.click("#saveBatch")
+        expect(p.locator("#editor")).to_contain_text("skipping 1 duplicate")
+        expect(p.locator(".batchPreview > div")).to_have_count(1)
+        self.assertTrue(p.evaluate("document.querySelector('#editor').scrollWidth <= innerWidth"))
+        submit(p)
+        expect(p.locator("#toast")).to_contain_text("Saved 1 resource")
+        p.click("a[href='#library']")
+        expect(p.locator(".resource")).to_have_count(3)
+        expect(p.locator(".resource", has_text="sample")).to_have_count(2)
+        p.click("#language")
+        expect(p.locator(".resource")).to_have_count(3)
+        expect(p.locator("#workspace")).to_contain_text("Sources")
+        p.click("a[href='#search']")
+        p.fill("#q", "https://mega.nz/file/abcdefghi#share")
+        p.click("#form .submit")
+        p.click("#rows .bookmark")
+        expect(p.locator("#editor input[type=checkbox]")).to_be_checked()
+        self.assertFalse(any("/search" in url for url in posts))
+
     def test_batch_export_private_and_dark_mode(self):
         page = self.visit("#library", 320)
-        page.click("#theme")
+        page.emulate_media(color_scheme="dark")
         page.click("#account")
         register(page, "小雪人")
         page.get_by_role("button", name="添加资源").click()
@@ -329,16 +403,54 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(text.count("仅自己可见"), 2)
         self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
 
+    def test_minimal_account_form_and_recovery(self):
+        p = self.visit(width=320)
+        p.click("#account")
+        dialog = p.locator("#editor")
+        expect(dialog.locator(".credential:visible")).to_have_count(2)
+        self.assertEqual(["邮箱", "密码"], dialog.locator(".credential:visible input").evaluate_all(
+            "items => items.map(e => e.placeholder)"))
+        expect(dialog.locator(".providers button")).to_have_count(2)
+        p.get_by_label("邮箱", exact=True).fill("reader@example.com")
+        p.get_by_text("忘记密码", exact=True).click()
+        expect(dialog.locator(".credential:visible")).to_have_count(1)
+        expect(p.get_by_label("邮箱", exact=True)).to_have_value("reader@example.com")
+        p.get_by_text("返回登录", exact=True).click()
+        expect(p.get_by_label("邮箱", exact=True)).to_have_value("reader@example.com")
+        p.get_by_text("注册新账号").click()
+        expect(dialog.locator(".credential:visible")).to_have_count(4)
+        p.get_by_label("昵称", exact=True).fill("小禾")
+        entry = p.get_by_label("密码", exact=True)
+        confirm = p.get_by_label("确认密码", exact=True)
+        entry.fill("abcdefghijk")
+        confirm.fill("abcdefghijl")
+        p.get_by_role("button", name="显示密码", exact=True).click()
+        expect(entry).to_have_attribute("type", "text")
+        expect(confirm).to_have_attribute("type", "password")
+        posts = []
+        p.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+        submit(p)
+        expect(dialog.locator(".alert")).to_contain_text("两次输入的密码不一致")
+        expect(confirm).to_be_focused()
+        self.assertEqual([], posts)
+        p.set_viewport_size({"width": 320, "height": 360})
+        p.get_by_text("已有账号，去登录").click()
+        expect(entry).to_have_attribute("type", "password")
+        expect(confirm).to_be_hidden()
+        expect(confirm).to_have_value("")
+        expect(dialog.locator(".alert")).to_be_hidden()
+        expect(dialog.locator(".sheetHead")).to_be_in_viewport()
+
     def test_email_confirmation_required_and_resend(self):
         p = self.visit("#library")
         p.click("#account")
         p.get_by_text("注册新账号").click()
         p.get_by_label("昵称").fill("小禾")
         p.get_by_label("邮箱").fill("pending@example.com")
-        p.get_by_label("密码").fill(secrets.token_hex(16))
+        fill_new_password(p)
         submit(p)
         expect(p.locator("#editor")).to_contain_text("验证链接")
-        expect(p.get_by_label("密码")).to_have_value("")
+        expect(p.get_by_label("密码", exact=True)).to_have_value("")
         p.get_by_role("button", name="重新发送验证邮件").click()
         expect(p.locator("#editor")).to_contain_text("已重新发送")
         expect(p.locator("#account")).to_have_text("登录")
@@ -359,8 +471,13 @@ class LibraryTest(unittest.TestCase):
                     expect(icon).to_have_attribute("alt", "")
                     expect(icon).to_have_attribute("src", "/google-g.png")
                     icon.evaluate("image => image.decode()")
+                avatar = ("https://lh3.googleusercontent.com/a/example=s192-c" if name == "Google"
+                          else "https://avatars.githubusercontent.com/u/123?s=192&v=4")
+                page.route(avatar, lambda route: route.fulfill(path=ROOT / "web/google-g.png"))
                 provider.click()
                 expect(page.locator("#account")).to_have_text("云")
+                expect(page.locator("#account img")).to_have_attribute("src", avatar)
+                page.locator("#account img").evaluate("image => image.decode()")
                 if name == "GitHub":
                     expect(page.get_by_label("专题名称")).to_have_value("读懂 Transformer")
                 else:
@@ -370,6 +487,64 @@ class LibraryTest(unittest.TestCase):
                 self.assertFalse(
                     page.evaluate("Object.keys(localStorage).some(k=>k.startsWith('sourcescout.auth'))")
                 )
+
+    def test_avatar_upload_crop_persist_replace_remove(self):
+        p = self.visit(width=320)
+        p.click("#account")
+        p.get_by_text("注册新账号").click()
+        file = p.get_by_label("头像图片")
+        file.set_input_files({"name": "invalid.png", "mimeType": "image/png", "buffer": b"not-a-png"})
+        expect(p.locator(".cropNotice")).to_contain_text("无法读取")
+        file.set_input_files(ROOT / "web/google-g.png")
+        expect(p.locator(".portrait canvas")).to_be_visible()
+        p.get_by_label("缩放头像").fill("1.5")
+        p.locator(".portrait canvas").press("ArrowRight")
+        p.get_by_label("昵称").fill("读书人")
+        p.get_by_label("邮箱").fill(secrets.token_hex(6) + "@example.com")
+        fill_new_password(p)
+        self.assertTrue(p.evaluate("document.body.scrollWidth <= innerWidth"))
+        submit(p)
+        img = p.locator("#account img")
+        expect(img).to_be_visible()
+        first = img.get_attribute("src")
+        self.assertTrue(first.startswith("data:image/jpeg;base64,"))
+        self.assertLessEqual(len(first), 46000)
+        self.assertEqual(img.evaluate("async i => {await i.decode(); return i.naturalWidth}"), 192)
+        p.reload()
+        expect(img).to_have_attribute("src", first)
+        p.click("#account")
+        file.set_input_files(ROOT / "web/google-g.png")
+        expect(p.locator(".portrait canvas")).to_be_visible()
+        submit(p)
+        expect(img).not_to_have_attribute("src", first)
+        p.click("#account")
+        p.get_by_text("移除头像").click()
+        submit(p)
+        expect(img).to_have_count(0)
+        p.reload()
+        expect(p.locator("#account")).to_have_text("读")
+        expect(img).to_have_count(0)
+
+    def test_avatar_pending_confirmation_new_tab(self):
+        p = self.visit()
+        p.click("#account")
+        p.get_by_text("注册新账号").click()
+        p.get_by_label("昵称").fill("小禾")
+        p.get_by_label("头像图片").set_input_files(ROOT / "web/google-g.png")
+        expect(p.locator(".portrait canvas")).to_be_visible()
+        p.get_by_label("邮箱").fill("pending@example.com")
+        fill_new_password(p)
+        submit(p)
+        expect(p.locator("#editor")).to_contain_text("验证链接")
+        expect(p.locator("#account img")).to_have_count(0)
+        self.assertTrue(p.evaluate("!!localStorage.getItem('sourcescout.pending-avatar')"))
+        second = p.context.new_page()
+        second.goto(self.base + "/auth/callback?code=email-code")
+        expect(second.locator("#account")).to_have_text("小")
+        expect(second.locator("#account img")).to_be_visible()
+        self.assertFalse(second.evaluate("!!localStorage.getItem('sourcescout.pending-avatar')"))
+        second.reload()
+        expect(second.locator("#account img")).to_be_visible()
 
     def test_parallel_edits_preserve_unsubmitted_notes(self):
         p = self.visit("#topic/transformer")

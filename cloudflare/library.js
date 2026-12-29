@@ -1,3 +1,4 @@
+import { withAvatar, maxAvatar } from "./avatars.js";
 import { settings, auth, currentUser } from "./auth.js";
 import { categories, collection, maxBytes, snapshot } from "../web/collection.js";
 import { now } from "./common.js";
@@ -282,9 +283,10 @@ async function handle(req, env) {
   }
   const config = settings(env, url);
   if (reading && path === "/api/auth/session")
-    return reply({ user: await currentUser(req, db, config), config });
+    return reply({ user: await withAvatar(db, await currentUser(req, db, config)), config });
   if (!reading && path.startsWith("/api/auth/")) {
-    const data = await input(req, 9000).catch(() => null);
+    const limit = ["/api/auth/profile", "/api/auth/exchange"].includes(path) ? 9000 + maxAvatar : 9000;
+    const data = await input(req, limit).catch(() => null);
     if (!data || typeof data !== "object") return error(400, "请求无效。");
     return auth(req, db, config, path.slice("/api/auth/".length), data, reply);
   }

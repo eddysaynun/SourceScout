@@ -1,3 +1,4 @@
+import { t as tr } from "./i18n.js";
 import { $ } from "./ui.js";
 import { request, user, updateMarks } from "./library-entry.js";
 import { collection } from "./collection.js";
@@ -46,7 +47,7 @@ function remember(rows) {
   return cached;
 }
 export function readLibrary() {
-  if (!user) return Promise.reject(Error("请先登录。"));
+  if (!user) return Promise.reject(Error(tr("请先登录。")));
   if (cached && Date.now() < freshUntil) return Promise.resolve(cached);
   if (loading) return loading;
   const task = request("library", null, user.id)
@@ -62,7 +63,7 @@ export function readLibrary() {
 }
 
 export async function mutate(action, row, options = {}) {
-  if (!user || !cached) throw Error("知识库已更改，请刷新查看。");
+  if (!user || !cached) throw Error(tr("知识库已更改，请刷新查看。"));
   const id = user.id;
   if (action === "save") options.draft = collection(options.draft);
   const result = await request(
@@ -74,7 +75,7 @@ export async function mutate(action, row, options = {}) {
     },
     id,
   );
-  if (user?.id !== id || !cached) throw Error("知识库已更改，请刷新查看。");
+  if (user?.id !== id || !cached) throw Error(tr("知识库已更改，请刷新查看。"));
   const changes = action === "move" ? result : [{ draft: row?.draft, ...result }];
   const rows = cached.filter((c) => !changes.some((v) => v.id === c.id));
   if (action !== "delete") rows.unshift(...changes);

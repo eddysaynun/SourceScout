@@ -1,6 +1,10 @@
+import { mediaSources, looksLikeLink } from "../web/links.js";
 import { topicPage } from "./topic-page.js";
 import { settings } from "./auth.js";
-import { allowed, catalog } from "./common.js";
+import { allowed, catalog, merge, norm as normalize } from "./common.js";
+import { identifier } from "../web/query.js";
+import { catalogItems } from "./index.js";
+import { ranked } from "./relevance.js";
 import { info, record, search } from "./native.js";
 import { library } from "./library.js";
 import { tick } from "./feeds.js";
@@ -16,7 +20,6 @@ const api = new Map([
 ]);
 const noCache = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
-const normalize = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const event = (name, v) => "event: " + name + "\ndata: " + JSON.stringify(v) + "\n\n";
 
 function offline(path, q) {
@@ -31,43 +34,23 @@ function offline(path, q) {
       public: true,
     });
   if (path === "/discover")
-    return json({ catalog_channels: catalog.channels, trending: [], ready: [], public: true, unavailable: true });
+    return json({
+      catalog_channels: catalog.channels,
+      trending: [],
+      ready: [],
+      public: true,
+      unavailable: true,
+    });
   if (path === "/quality") return json({});
   if (path === "/search/status" || path === "/search/check") return json({ error: "cache unavailable" }, 503);
   const now = Date.now();
   const channels = q.channels;
   const terms = [q.q, ...q.aliases].map(normalize).filter(Boolean);
-  const results = new Map();
-  const text = catalog.index[q.kind].map((b) => b.content).join("\n");
-  for (const term of terms) {
-    let cursor = 0;
-    while (results.size < 80) {
-      const i = text.indexOf(term, cursor);
-      if (i === -1) break;
-      const first = text.lastIndexOf("\n", i) + 1;
-      const last = text.indexOf("\n", i);
-      cursor = last === -1 ? text.length : last + 1;
-      const [key, title, url, channel, source] = text.slice(first, cursor).trimEnd().split("\t");
-      if (!key.includes(term) || !channels.includes(channel)) continue;
-      const prev = results.get(url);
-      if (prev) {
-        if (!prev.sources.includes(source)) prev.sources.push(source);
-        continue;
-      }
-      const official = channel === "official";
-      results.set(url, {
-        title,
-        url,
-        type: official ? "catalog" : channel,
-        state: official ? "metadata" : "link",
-        sources: [source],
-      });
-    }
-  }
+  const results = catalogItems(q, catalog.index[q.kind], 120);
   if (q.kind === "software" && channels.includes("official")) {
     for (const [name, url] of Object.entries(catalog.systems)) {
       if (terms.some((t) => t.startsWith(normalize(name))))
-        results.set(url, {
+        results.push({
           title: name + " · 官方下载",
           url,
           type: "catalog",
@@ -76,7 +59,7 @@ function offline(path, q) {
         });
     }
   }
-  const items = [...results.values()];
+  const items = ranked(q, merge(results), {}, 80);
   const stat = { source: "cloud", count: items.length, ms: Date.now() - now };
   const result = {
     items,
@@ -117,7 +100,7 @@ async function parseQuery(req, manual) {
     q.length > 240 ||
     !Array.isArray(aliases) ||
     aliases.length > 5 ||
-    aliases.some((a) => typeof a !== "string" || !normalize(a) || a.length > 240)
+    aliases.some((a) => typeof a !== "string" || !normalize(a) || a.length > 240 || looksLikeLink(a))
   )
     return;
   const channels = input.channels?.length
@@ -127,10 +110,18 @@ async function parseQuery(req, manual) {
       : kind === "film"
         ? ["official", "quark"]
         : ["official"];
-  if (!Array.isArray(channels) || channels.length > 16 || channels.some((c) => !allowed.includes(c))) return;
+  if (
+    !Array.isArray(channels) ||
+    channels.length > allowed.length ||
+    channels.some((c) => !allowed.includes(c))
+  )
+    return;
+  if (channels.some((c) => c !== "official" && (kind === "media") !== Object.hasOwn(mediaSources, c))) return;
+  const id = identifier(q);
+  if (looksLikeLink(q) && (!id || id.kind !== kind)) return;
   const query = {
     kind,
-    q: q.trim(),
+    q: id?.kind === kind ? id.q : q.trim(),
     aliases,
     channels: [...new Set(channels)],
     verify: verify === true,
@@ -190,6 +181,7 @@ async function handle(req, env, path, ctx) {
             })
             .finally(() => {
               if (!stopped) controller.close();
+              stopped = true;
             }),
         );
       },
@@ -221,7 +213,7 @@ export default {
     if (callback) response.headers.set("Cache-Control", "no-store");
     response.headers.set(
       "Content-Security-Policy",
-      "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; connect-src 'self'" +
+      "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: https://avatars.githubusercontent.com https://lh3.googleusercontent.com; connect-src 'self'" +
         (authURL ? " " + authURL : ""),
     );
     response.headers.set("Referrer-Policy", "no-referrer");

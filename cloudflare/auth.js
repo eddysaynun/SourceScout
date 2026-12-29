@@ -1,3 +1,4 @@
+import { validAvatar, providerAvatar, withAvatar } from "./avatars.js";
 import { now } from "./common.js";
 
 const cookieName = "__Host-ss_session";
@@ -96,11 +97,25 @@ export async function auth(req, db, config, action, data, reply) {
       if (!validName(data.name))
         return fail(400, "昵称需为 2 至 32 个字，可使用汉字、字母、数字、空格、横线和下划线。");
       user.name = data.name.trim();
-      await db.prepare("UPDATE users SET name=? WHERE id=?").bind(user.name, user.id).run();
-      return reply({ user });
+      const changes = [db.prepare("UPDATE users SET name=? WHERE id=?").bind(user.name, user.id)];
+      if (data.avatar !== undefined) {
+        if (data.avatar !== null && !validAvatar(data.avatar))
+          return fail(400, "头像格式无效，请重新选择图片。");
+        changes.push(
+          db
+            .prepare(
+              "INSERT INTO avatars(owner,custom) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET custom=excluded.custom",
+            )
+            .bind(user.id, data.avatar),
+        );
+      }
+      await db.batch(changes);
+      return reply({ user: await withAvatar(db, user) });
     }
     return fail(404, "操作不存在。");
   }
+  if (data.avatar !== undefined && !validAvatar(data.avatar))
+    return fail(400, "头像格式无效，请重新选择图片。");
   const token = data.access_token;
   if (!token || typeof token !== "string" || /\s/.test(token) || token.length > 8192)
     return fail(400, "登录凭据无效。");
@@ -140,9 +155,21 @@ export async function auth(req, db, config, action, data, reply) {
     .prepare("INSERT INTO sessions(digest,user_id,expires) VALUES(?,?,?)")
     .bind(await digest(session), user.id, now() + lifetime);
   const changes = [stmt];
+  const provider = providerAvatar(profile);
+  if (provider || data.avatar) {
+    // Never overwrite a custom image on re-login or a replayed confirmation.
+    changes.push(
+      db
+        .prepare(
+          `INSERT INTO avatars(owner,provider,custom) VALUES(?,?,?)
+       ON CONFLICT(owner) DO UPDATE SET provider=coalesce(excluded.provider,avatars.provider)`,
+        )
+        .bind(user.id, provider || null, data.avatar || null),
+    );
+  }
   if (data.reset === true) changes.unshift(db.prepare("DELETE FROM sessions WHERE user_id=?").bind(user.id));
   if (previous)
     changes.unshift(db.prepare("DELETE FROM sessions WHERE digest=?").bind(await digest(previous)));
   await db.batch(changes);
-  return reply({ user }, 200, { "Set-Cookie": cookie(session, lifetime) });
+  return reply({ user: await withAvatar(db, user) }, 200, { "Set-Cookie": cookie(session, lifetime) });
 }
