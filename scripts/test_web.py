@@ -19,6 +19,12 @@ class Fixture(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/discover":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(trending=[dict(kind="book", title="Novel", count=4)],
+                                            ready=[dict(kind="film", title="Verified", channel="115")])).encode())
+            return
         if self.path != "/health":
             return super().do_GET()
         self.send_response(200)
@@ -30,6 +36,7 @@ class Fixture(SimpleHTTPRequestHandler):
             self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
 
+        self.server.web = self.headers.get("X-SourceScout")
         self.server.query = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200)
         if self.path == "/search/status":
@@ -78,6 +85,11 @@ class WebTest(unittest.TestCase):
             browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
             page = browser.new_page(viewport={"width": 375, "height": 800})
             page.goto(f"http://127.0.0.1:{server.server_port}")
+            expect(page.locator("#picks button")).to_have_count(6)
+            expect(page.locator("#freshList")).to_contain_text("Verified")
+            expect(page.locator("#hotList")).to_contain_text("4 次")
+            page.click("#cycle")
+            expect(page.locator("#picks")).to_contain_text("红楼梦")
             page.click("#options")
             for name in ("quark", "baidu"):
                 page.click(f'#channels [data-id="{name}"]')
@@ -86,6 +98,7 @@ class WebTest(unittest.TestCase):
             rows = page.locator("#rows article")
             expect(page.locator("#progress")).to_contain_text("3 条待检测")
             self.assertEqual(server.query["channels"], ["quark", "baidu"])
+            self.assertEqual(server.web, "web")
             expect(rows).to_have_count(0)
             page.locator("summary").press("Enter")
             expect(page.locator("#providers")).to_be_visible()
@@ -120,6 +133,15 @@ class WebTest(unittest.TestCase):
             rows.first.locator(".title").click()
             expect(rows.first).to_contain_text("上次检测")
             self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+            page.fill("#q", "")
+            page.click("#hotList button")
+            expect(page.locator("#stop")).to_be_hidden()
+            self.assertEqual(server.query["q"], "Novel")
+            self.assertEqual(server.query["kind"], "book")
+            page.fill("#q", "")
+            page.click("#freshList button")
+            expect(page.locator("#stop")).to_be_hidden()
+            self.assertEqual(server.query["channels"], ["115"])
             browser.close()
 
 

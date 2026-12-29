@@ -763,3 +763,198 @@ article {
 .line:not(.headings) {
   padding-block: 12px;
 }
+
+/* Home discovery shelf */
+.hero {
+  margin: clamp(6px, 5vh, 62px) auto 14px;
+}
+.hero img {
+  width: min(308px, 70%);
+}
+.active #discover {
+  display: none;
+}
+#discover {
+  max-width: 790px;
+  margin: 26px auto 60px;
+}
+.boards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(28px, 6vw, 74px);
+  margin-top: 28px;
+}
+.boards section {
+  min-width: 0;
+}
+.boardTitle,
+#picks button,
+#hotList button,
+#fresh,
+#fresh strong,
+#freshList,
+.boardTitle h2,
+#cycle {
+  display: flex;
+  align-items: center;
+}
+.boardTitle {
+  height: 40px;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+  margin-bottom: 6px;
+}
+.boardTitle h2 {
+  font-size: 17px;
+  margin: 0;
+  gap: 7px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+.boardTitle h2 svg {
+  color: #f27d46;
+}
+.boardTitle span,
+.boardTitle button {
+  font-size: 12px;
+  color: var(--soft);
+}
+.boardTitle button {
+  margin-left: auto;
+  gap: 5px;
+  padding: 6px 0;
+}
+.boardTitle button:hover {
+  color: var(--blue);
+}
+#picks button,
+#hotList button {
+  width: 100%;
+  min-height: 45px;
+  text-align: left;
+  gap: 12px;
+  color: var(--copy);
+}
+#picks button:hover,
+#hotList button:hover {
+  color: var(--blue);
+}
+.pickTitle {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.art {
+  width: 31px;
+  height: 31px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  color: var(--blue);
+  border-radius: 9px;
+}
+[data-kind="book"] .art {
+  color: #179577;
+  background: #12946c17;
+}
+[data-kind="paper"] .art {
+  color: #9070de;
+  background: #8754c617;
+}
+[data-kind="software"] .art {
+  color: #d98736;
+  background: #f5991f1c;
+}
+[data-kind="model"] .art {
+  color: #2689c7;
+  background: #2689c717;
+}
+[data-kind="linux"] .art {
+  color: #d86868;
+  background: #d8686817;
+}
+#picks small,
+#hotList small {
+  font-size: 12px;
+  color: var(--soft);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+#picks small {
+  width: 45px;
+}
+#hotList small {
+  margin-left: auto;
+}
+#hotList strong {
+  width: 22px;
+  font: italic 650 17px/1.3 system-ui;
+  text-align: center;
+  color: var(--soft);
+}
+#hotList button:nth-child(-n + 3) strong {
+  color: #e16e43;
+}
+.noHot {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  color: var(--soft);
+  font-size: 13px;
+  min-height: 155px;
+}
+.noHot svg {
+  opacity: 0.6;
+}
+#fresh {
+  gap: 19px;
+  padding: 0 2px;
+  font-size: 13px;
+}
+#fresh strong {
+  color: var(--green);
+  gap: 6px;
+  white-space: nowrap;
+  font-weight: 550;
+}
+#freshList {
+  gap: 18px;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  scrollbar-width: none;
+}
+#freshList button {
+  min-width: 0;
+  max-width: 155px;
+  color: var(--copy);
+  padding: 4px 0;
+}
+#freshList button:hover {
+  color: var(--blue);
+}
+@media (max-width: 650px) {
+  .hero {
+    margin: clamp(12px, 4vh, 45px) auto 15px;
+  }
+  #discover {
+    margin: 20px 3px 44px;
+  }
+  .boards {
+    grid-template-columns: 1fr;
+    gap: 20px;
+    margin-top: 22px;
+  }
+  #freshList button {
+    flex: none;
+    max-width: 135px;
+  }
+  .noHot {
+    min-height: 90px;
+  }
+}

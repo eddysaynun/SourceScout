@@ -214,7 +214,7 @@ async def probe(browser, job):
 
 
 async def main(jobs):
-    if len(jobs) > 32:
+    if jobs is not None and len(jobs) > 32:
         raise ValueError("too many checks")
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
@@ -228,7 +228,17 @@ async def main(jobs):
                     check = dict(state="unknown", reason=type(exc).__name__)
                 print(json.dumps({"id": job["id"], "check": check}, ensure_ascii=False), flush=True)
         try:
-            await asyncio.gather(*(publish(job) for job in jobs))
+            if jobs is None:
+                # Go owns the six slots. Keep contexts isolated per share.
+                loop = asyncio.get_running_loop()
+                running = set()
+                while line := await loop.run_in_executor(None, sys.stdin.buffer.readline):
+                    task = asyncio.create_task(publish(json.loads(line)))
+                    running.add(task)
+                    task.add_done_callback(running.discard)
+                await asyncio.gather(*running)
+            else:
+                await asyncio.gather(*(publish(job) for job in jobs))
         finally:
             # Do not hold the next batch behind a stalled Chrome shutdown.
             try:
@@ -238,4 +248,4 @@ async def main(jobs):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(json.load(sys.stdin)))
+    asyncio.run(main(None if "--stream" in sys.argv else json.load(sys.stdin)))

@@ -9,6 +9,10 @@ import (
 )
 
 func (e *Engine) runWorker(ctx context.Context, lane int) {
+	if lane == browserLane {
+		e.serveBrowser(ctx)
+		return
+	}
 	s := e.db
 	for ctx.Err() == nil {
 		batch, err := s.take(lane, 16)
@@ -25,42 +29,16 @@ func (e *Engine) runWorker(ctx context.Context, lane int) {
 			continue
 		}
 		limit, cancel := context.WithTimeout(ctx, 145*time.Second)
-		e.process(limit, lane, batch)
+		e.processHTTP(limit, batch)
 		cancel()
 	}
 }
 
-func (e *Engine) process(ctx context.Context, lane int, batch []task) {
+func (e *Engine) processHTTP(ctx context.Context, batch []task) {
 	save := func(i int, c Check) {
 		if err := e.db.finish(batch[i], c); err != nil {
 			log.Print("save check: ", err)
 		}
-	}
-	if lane == browserLane {
-		jobs := make([]driveJob, 0, len(batch))
-		done := make([]bool, len(batch))
-		for i, j := range batch {
-			if target := checkURL(j.v.Type, j.v.URL); target != "" {
-				jobs = append(jobs, driveJob{i, j.v.Type, target})
-			}
-		}
-		if len(jobs) > 0 {
-			err := e.list(ctx, jobs, func(i int, c Check) {
-				if i >= 0 && i < len(batch) && !done[i] {
-					save(i, c)
-					done[i] = true
-				}
-			})
-			if err != nil {
-				log.Print("browser worker: ", err)
-			}
-		}
-		for i, ok := range done {
-			if !ok {
-				save(i, Check{State: "unknown", Reason: "browser unavailable"})
-			}
-		}
-		return
 	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 5)

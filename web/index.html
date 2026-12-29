@@ -63,8 +63,31 @@
             >别名<input id="aliases" placeholder="多个别名用逗号分隔" maxlength="260"
           /></label>
         </div>
-        <div id="examples"></div>
+        <div id="examples" hidden></div>
       </form>
+      <section id="discover" aria-label="发现资源">
+        <div id="fresh" hidden>
+          <strong>新收录</strong>
+          <div id="freshList"></div>
+        </div>
+        <div class="boards">
+          <section>
+            <div class="boardTitle">
+              <h2>分类推荐</h2>
+              <button id="cycle" type="button">换一批</button>
+            </div>
+            <div id="picks"></div>
+          </section>
+          <section>
+            <div class="boardTitle">
+              <h2>搜索热榜</h2>
+              <span>近 7 天</span>
+              <button id="clearHot" type="button" hidden>清空</button>
+            </div>
+            <div id="hotList"></div>
+          </section>
+        </div>
+      </section>
       <section id="results" hidden>
         <div class="summary">
           <h1>搜索结果 <span id="count"></span></h1>

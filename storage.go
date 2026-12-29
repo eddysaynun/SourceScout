@@ -42,6 +42,11 @@ func openStore(path string) (*store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
+ CREATE TABLE IF NOT EXISTS interest(kind TEXT,term TEXT,title TEXT,at INTEGER);
+ CREATE INDEX IF NOT EXISTS recent ON interest(at);
+ CREATE TABLE IF NOT EXISTS feeds(kind TEXT,name TEXT,cursor INTEGER,boundary INTEGER,high INTEGER,synced INTEGER,links INTEGER,queued INTEGER,PRIMARY KEY(kind,name));
+ CREATE TABLE IF NOT EXISTS discoveries(kind TEXT,id TEXT,target TEXT,seen INTEGER,PRIMARY KEY(kind,id));
+ CREATE TABLE IF NOT EXISTS origins(target TEXT,source TEXT,PRIMARY KEY(target,source));
  CREATE TABLE IF NOT EXISTS resources(
  kind TEXT, id TEXT, channel TEXT, title TEXT, item BLOB, seen INTEGER,
  PRIMARY KEY(kind,id));
@@ -58,7 +63,12 @@ func openStore(path string) (*store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &store{db, time.Now, [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}}, nil
+	s := &store{db, time.Now, [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}}
+	if err := s.backfill(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func queryKey(q Query) string {
@@ -97,6 +107,9 @@ func (s *store) snapshot(q Query, status bool) (Result, error) {
 // reference sets stay out of the local index, even when explicitly requested.
 func (s *store) local(ctx context.Context, q Query) ([]Item, error) {
 	types := q.panTypes()
+	if q.Kind == "model" && slices.Contains(q.selectedChannels(), "official") {
+		types = append(types, "model")
+	}
 	if len(types) == 0 {
 		return nil, nil
 	}
@@ -109,6 +122,10 @@ func (s *store) local(ctx context.Context, q Query) ([]Item, error) {
 	for _, a := range q.Aliases {
 		where += " OR instr(title,?)>0"
 		args = append(args, norm(a))
+	}
+	if q.Kind == "model" && slices.Contains(types, "model") && ollamaFamily(q.Q) != "" {
+		where += " OR (channel='model' AND title LIKE ?)"
+		args = append(args, norm(ollamaFamily(q.Q))+"%")
 	}
 	rows, err := s.QueryContext(ctx, "SELECT item FROM resources WHERE "+where+") ORDER BY seen DESC LIMIT 800", args...)
 	if err != nil {
@@ -125,6 +142,12 @@ func (s *store) local(ctx context.Context, q Query) ([]Item, error) {
 		if err = json.Unmarshal(b, &v); err != nil {
 			return nil, err
 		}
+		if v.Type == "model" {
+			org, _, full := strings.Cut(q.Q, "/")
+			if full && !strings.HasPrefix(strings.ToLower(v.Title), strings.ToLower(org)+"/") && !strings.HasPrefix(v.Title, ollamaFamily(q.Q)+":") {
+				continue
+			}
+		}
 		v.LocalOnly = true
 		out = append(out, v)
 	}
@@ -132,6 +155,7 @@ func (s *store) local(ctx context.Context, q Query) ([]Item, error) {
 }
 
 func (s *store) save(r Result) error {
+	ranks := priorityOrder(r.Query, r.Items, s.scores())
 	now := s.now().Unix()
 	tx, err := s.Begin()
 	if err != nil {
@@ -150,6 +174,9 @@ func (s *store) save(r Result) error {
 		v.Sources = slices.DeleteFunc(slices.Clone(v.Sources), func(name string) bool { return name == "local" || name == "reference" })
 		if len(v.Sources) == 0 {
 			continue
+		}
+		if err = rememberSources(tx, v); err != nil {
+			return err
 		}
 		id, _ := driveIdentity(v)
 		b, _ := json.Marshal(v)
@@ -177,7 +204,7 @@ func (s *store) save(r Result) error {
 		return err
 	}
 	if r.Query.Verify {
-		if err = enqueue(tx, r.Items, now); err != nil {
+		if err = enqueue(tx, r.Items, now, ranks, 0); err != nil {
 			return err
 		}
 	}
@@ -185,12 +212,7 @@ func (s *store) save(r Result) error {
 		return err
 	}
 	if r.Query.Verify {
-		for _, c := range s.wake {
-			select {
-			case c <- struct{}{}:
-			default:
-			}
-		}
+		s.signal()
 	}
 	return nil
 }
@@ -216,7 +238,7 @@ func targetID(v Item) string {
 
 // The same sanitized target has one durable queue row across queries.
 // The first 32 diverse drive candidates get priority, the rest drain in order.
-func enqueue(tx *sql.Tx, items []Item, now int64) error {
+func enqueue(tx *sql.Tx, items []Item, now int64, priorities map[int]int, offset int) error {
 	stmt, err := tx.Prepare(`INSERT INTO checks(id,lane,target,priority,requested) VALUES(?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET requested=excluded.requested,
  priority=CASE WHEN checks.due=0 THEN min(checks.priority,excluded.priority) ELSE excluded.priority END`)
@@ -224,10 +246,6 @@ func enqueue(tx *sql.Tx, items []Item, now int64) error {
 		return err
 	}
 	defer stmt.Close()
-	priorities := map[int]int{}
-	for i, job := range driveJobs(items) {
-		priorities[job.ID] = i
-	}
 	for i, v := range items {
 		id := targetID(v)
 		if id == "" {
@@ -244,7 +262,7 @@ func enqueue(tx *sql.Tx, items []Item, now int64) error {
 			}
 		}
 		b, _ := json.Marshal(Item{Title: v.Title, URL: v.URL, Type: v.Type})
-		if _, err = stmt.Exec(id, lane, b, priority, now); err != nil {
+		if _, err = stmt.Exec(id, lane, b, priority+offset, now); err != nil {
 			return err
 		}
 	}
@@ -301,6 +319,9 @@ type task struct {
 }
 
 func (s *store) take(lane, limit int) ([]task, error) {
+	return s.claim(lane, limit, false)
+}
+func (s *store) claim(lane, limit int, urgent bool) ([]task, error) {
 	now := s.now().Unix()
 	tx, err := s.Begin()
 	if err != nil {
@@ -309,7 +330,9 @@ func (s *store) take(lane, limit int) ([]task, error) {
 	defer tx.Rollback()
 	rows, err := tx.Query(`SELECT id,target,failures FROM checks
  WHERE lane=? AND due<=? AND lease<=? AND (checked=0 OR requested>?)
- ORDER BY priority,requested,id LIMIT ?`, lane, now, now, now-activeSeconds, limit)
+ AND (NOT ? OR (priority<2 AND requested>=?))
+ ORDER BY CASE WHEN priority<2 AND requested>=? THEN priority ELSE 2 END,
+ priority,requested DESC,id LIMIT ?`, lane, now, now, now-activeSeconds, urgent, now-45, now-45, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -398,8 +421,10 @@ func (e *Engine) cachedResult(ctx context.Context, r Result, start time.Time, em
 
 func (e *Engine) readChecks(ctx context.Context, r *Result, emit emitEvent) {
 	wait := map[int]bool{}
-	for _, j := range driveJobs(r.Items) {
-		wait[j.ID] = true
+	for i, n := range priorityOrder(r.Query, r.Items, e.db.scores()) {
+		if n < 32 {
+			wait[i] = true
+		}
 	}
 	for i, v := range r.Items {
 		if !browserDrive(v.Type) && targetID(v) != "" {

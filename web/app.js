@@ -7,6 +7,9 @@ const paths = {
   paper: "M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h6",
   model: "M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5",
   linux: "M2 3h20v15H2zM8 22h8M12 18v4M6 8l3 2.5L6 13M12 13h5",
+  refresh: "M20 7V3m0 4h-4M4 17v4m0-4h4M20 7a9 9 0 0 0-16 2m0 8a9 9 0 0 0 16-2",
+  chart: "M4 19V13m6 6V9m6 10V5m5 14H2",
+  rising: "M3 17l6-6 4 4 8-9m-6 0h6v6",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
   options:
     "M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
@@ -218,6 +221,7 @@ function reset() {
   watching?.abort();
   if (current) current.abort();
   current = null;
+  refreshHome();
   rows.clear();
   stats.clear();
   document.body.classList.remove("active");
@@ -253,7 +257,10 @@ for (const [k, [title]] of Object.entries(kinds)) {
   b.dataset.id = k;
   b.type = "button";
   b.append(icon(k), title);
-  b.onclick = () => selectKind(k);
+  b.onclick = () => {
+    selectKind(k);
+    $("examples").hidden = false;
+  };
   $("kinds").append(b);
 }
 defaultChannels();
@@ -399,6 +406,24 @@ function row(v, article, { size, formats }, [label, tone]) {
   detail.append(el("p", "来源　" + evidence));
   const reason = reasons[v.reason] || detailText[v.state];
   if (reason) detail.append(el("p", reason));
+  const scored = v.sources.filter((n) => quality[n]);
+  if (scored.length)
+    detail.append(
+      el(
+        "p",
+        scored
+          .map(
+            (n) =>
+              provider(n) +
+              "　来源评分 " +
+              quality[n].score +
+              " / 100（" +
+              quality[n].samples +
+              " 条检测）",
+          )
+          .join("　"),
+      ),
+    );
   if (v.checked_at)
     detail.append(el("p", "上次检测　" + new Date(v.checked_at * 1000).toLocaleString("zh-CN")));
   if (v.folder) detail.append(el("p", v.folder));
@@ -642,9 +667,12 @@ function watchChecks(request) {
         return;
       }
     }
-    setTimeout(poll, 3000);
+    setTimeout(
+      poll,
+      failures || [...rows.values()].some((v) => statusGroup(v.state) === "pass") ? 3000 : 550,
+    );
   }
-  setTimeout(poll, 1800);
+  setTimeout(poll, 450);
 }
 function receive(type, data) {
   if (type === "start") stats = new Map(data.map((name) => [name, null]));
@@ -653,7 +681,10 @@ function receive(type, data) {
     for (const item of data.items || []) {
       const prev = rows.get(item.url);
       if (prev) item.sources = [...new Set([...prev.sources, ...item.sources])];
-      rows.set(item.url, prev?.checked_at && !item.checked_at ? { ...prev, sources: item.sources } : item);
+      rows.set(
+        item.url,
+        prev?.checked_at && !item.checked_at ? { ...prev, sources: item.sources } : item,
+      );
     }
   }
   if (type === "checked") rows.set(data.url, data);
@@ -683,7 +714,7 @@ async function stream(request, signal) {
   const response = await fetch("/search/stream", {
     method: "POST",
     signal,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-SourceScout": "web" },
     body: JSON.stringify(request),
   });
   if (!response.ok)
@@ -769,3 +800,120 @@ $("form").onsubmit = async (ev) => {
     health();
   }
 };
+
+const picks = {
+  film: ["星际穿越", "流浪地球", "现在就出发", "西游记"],
+  book: ["动手学深度学习", "红楼梦", "三国演义", "水浒传"],
+  software: ["obsproject/obs-studio", "firefox", "vlc", "iterm2"],
+  paper: [
+    "Attention Is All You Need",
+    "Deep Residual Learning for Image Recognition",
+    "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+    "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
+  ],
+  model: ["Qwen/Qwen3.5", "openai/whisper-small", "google/gemma", "deepseek-ai/DeepSeek-R1"],
+  linux: ["Ubuntu 24.04 desktop", "Ubuntu 24.04 server", "Ubuntu 22.04 desktop", "Ubuntu 22.04 server"],
+};
+let quality = {},
+  rotation = 0;
+function shortcut(v) {
+  const btn = el("button");
+  btn.type = "button";
+  btn.title = v.title;
+  btn.onclick = () => {
+    selectKind(v.kind);
+    defaultChannels();
+    if (v.channel) {
+      selected.clear();
+      selected.add(v.channel);
+      updateChannels();
+    }
+    $("q").value = v.title;
+    $("aliases").value = suggestedAliases[v.title] || "";
+    flagOptions();
+    $("form").requestSubmit();
+    window.scrollTo(0, 0);
+  };
+  return btn;
+}
+function showPicks() {
+  $("picks").replaceChildren(
+    ...Object.entries(picks).map(([type, choices]) => {
+      const v = { kind: type, title: choices[rotation % choices.length] };
+      const btn = shortcut(v);
+      btn.dataset.kind = type;
+      const glyph = el("span", "", "art");
+      glyph.append(icon(type, 20));
+      btn.append(glyph, el("small", kinds[type][0]), el("span", v.title, "pickTitle"));
+      return btn;
+    }),
+  );
+}
+function showHome(data) {
+  const hot = (data.trending || []).slice(0, 6);
+  $("clearHot").hidden = !hot.length;
+  $("hotList").replaceChildren(
+    ...hot.map((v, i) => {
+      const b = shortcut(v);
+      b.append(
+        el("strong", String(i + 1)),
+        el("span", v.title, "pickTitle"),
+        el("small", v.count + " 次"),
+      );
+      return b;
+    }),
+  );
+  if (!hot.length) {
+    const empty = el("div", "", "noHot");
+    empty.append(icon("chart", 30), el("span", "暂无站内搜索记录"));
+    $("hotList").append(empty);
+  }
+  const fresh = (data.ready || []).slice(0, 5);
+  $("fresh").hidden = !fresh.length;
+  $("freshList").replaceChildren(
+    ...fresh.map((v) => {
+      const b = shortcut(v);
+      b.append(el("span", v.title, "pickTitle"));
+      b.title = channelNames.get(v.channel) + " · " + v.title;
+      return b;
+    }),
+  );
+}
+async function refreshHome() {
+  try {
+    const response = await fetch("/discover", { cache: "no-store" });
+    if (response.ok) showHome(await response.json());
+  } catch {
+    /* The curated list also works offline. */
+  }
+}
+$("cycle").prepend(icon("refresh", 15));
+$("cycle").onclick = () => {
+  rotation++;
+  showPicks();
+};
+$("clearHot").onclick = async () => {
+  if (!window.confirm("清空本站近 7 天的搜索热榜？")) return;
+  try {
+    const response = await fetch("/discover", { method: "DELETE", headers: { "X-SourceScout": "web" } });
+    if (!response.ok) throw Error();
+    showHome(await response.json());
+  } catch {
+    window.alert("清空失败，请稍后重试。");
+  }
+};
+$("fresh").querySelector("strong").prepend(icon("pass", 16));
+$("discover").querySelectorAll("h2")[1].prepend(icon("rising", 20));
+showPicks();
+showHome({});
+refreshHome();
+fetch("/quality")
+  .then((r) => (r.ok ? r.json() : {}))
+  .then((data) => {
+    quality = data;
+  })
+  .catch(() => {});
+setInterval(() => {
+  if (!$("results").hidden || document.hidden) return;
+  refreshHome();
+}, 60000);

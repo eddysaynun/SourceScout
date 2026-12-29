@@ -192,10 +192,10 @@ func (e *Engine) providers(q Query) map[string]fetcher {
 		}
 	}
 	types := q.panTypes()
+	if e.db != nil && !q.IncludeKnown && (len(types) > 0 || q.Kind == "model") {
+		p["local"] = e.db.local
+	}
 	if len(types) > 0 {
-		if e.db != nil && !q.IncludeKnown {
-			p["local"] = e.db.local
-		}
 		for name, records := range e.catalogs[q.Kind] {
 			p[name] = catalogSearch(records)
 		}
@@ -300,8 +300,38 @@ func (e *Engine) run(ctx context.Context, q Query, providers map[string]fetcher,
 		}()
 	}
 	var all []Item
-	for range providers {
-		b := <-results
+	var preview <-chan time.Time
+	var scores map[string]quality
+	staged := false
+	seen := map[string]bool{}
+	if persist && q.Verify && q.Async {
+		scores = e.db.scores()
+		tick := time.NewTicker(300 * time.Millisecond)
+		defer tick.Stop()
+		preview = tick.C
+	}
+	for remaining := len(providers); remaining > 0; {
+		var b batch
+		select {
+		case b = <-results:
+			remaining--
+		case <-preview:
+			if len(all) > 0 {
+				e.db.preview(q, all, seen, emit)
+			}
+			continue
+		}
+		if preview != nil && len(b.list) > 0 && ctx.Err() == nil {
+			pan := strings.HasPrefix(b.stat.Name, "pan:")
+			if (pan && !staged) || (!browserDrive(b.list[0].Type) && b.stat.Name != "local") {
+				if err := e.db.stage(q, b.list, scores); err != nil {
+					log.Print("first checks: ", err)
+				}
+				if pan {
+					staged = true
+				}
+			}
+		}
 		r.Stats = append(r.Stats, b.stat)
 		all = append(all, b.list...)
 		if persist && q.Verify && b.stat.Name == "local" {
@@ -408,6 +438,15 @@ func (e *Engine) routes() http.Handler {
 	mux := http.NewServeMux()
 	serveUI(mux)
 	catalogChannels := e.catalogs.channels()
+	mux.HandleFunc("GET /discover", e.home)
+	mux.HandleFunc("DELETE /discover", e.home)
+	mux.HandleFunc("GET /quality", func(w http.ResponseWriter, r *http.Request) {
+		if e.db == nil {
+			respond(w, map[string]quality{})
+			return
+		}
+		respond(w, e.db.scores())
+	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		var queue map[string]int
 		if e.db != nil {
@@ -464,6 +503,11 @@ func (e *Engine) routes() http.Handler {
 		default:
 			http.Error(w, "busy", 429)
 			return
+		}
+		if e.db != nil && r.Header.Get("X-SourceScout") == "web" {
+			if err := e.db.recordSearch(q); err != nil {
+				log.Print("popularity: ", err)
+			}
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 140*time.Second)
 		defer cancel()

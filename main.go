@@ -19,7 +19,16 @@ func main() {
 	python := flag.String("python", "python3", "Playwright Python executable")
 	index := flag.String("catalogs", ".catalogs", "local share index directory, empty disables")
 	dbPath := flag.String("db", ".data/sourcescout.sqlite", "local SQLite database, empty disables")
+	channels := flag.String("feeds", defaultFeeds, "public Telegram channels, empty disables")
+	feedInterval := flag.Duration("feed-interval", 30*time.Minute, "minimum time between public channel syncs")
 	flag.Parse()
+	feeds, err := parseFeeds(*channels)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *feedInterval < time.Minute {
+		log.Fatal("feed interval must be at least a minute")
+	}
 	e := &Engine{client: &http.Client{Timeout: 16 * time.Second}, pan: strings.TrimRight(*pan, "/"), browser: make(chan struct{}, 1), slots: make(chan struct{}, 8), python: *python}
 	catalogs, err := loadCatalogs(*index)
 	if err != nil {
@@ -55,6 +64,9 @@ func main() {
 		}
 		go e.runWorker(context.Background(), browserLane)
 		go e.runWorker(context.Background(), httpLane)
+		if len(feeds) > 0 {
+			go e.collectLoop(context.Background(), feeds, *feedInterval)
+		}
 	}
 	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", *port), Handler: e.routes(), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 45 * time.Second}
 	log.Print("listening on ", srv.Addr)
