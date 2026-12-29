@@ -1,5 +1,6 @@
 """Build a server-only fallback index from public catalogs, never from the personal DB."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -62,7 +63,11 @@ def build():
     systems = dict(re.findall(r'"([^"]+)":\s+"(https://[^"]+)"', (ROOT / "systems.go").read_text()))
     output = ROOT / "cloudflare/generated"
     output.mkdir(exist_ok=True)
-    payload = dict(index={k: "\n".join(v) for k, v in data.items()}, systems=systems,
+    commit = os.getenv("WORKERS_CI_COMMIT_SHA") or os.getenv("CF_PAGES_COMMIT_SHA")
+    if not commit:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    revision = commit[:12] if re.fullmatch("[a-f0-9]{40}", commit) else "local"
+    payload = dict(revision=revision, index={k: "\n".join(v) for k, v in data.items()}, systems=systems,
                    channels={k: sorted(v) for k, v in channels.items()}, counts=counts)
     (output / "index.json").write_text(json.dumps(payload, ensure_ascii=False))
     print("Cloud catalog entries", counts)

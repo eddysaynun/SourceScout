@@ -12,6 +12,7 @@ test("fallback searches without exposing credentials",async()=>{
   const down = {ORIGIN:{fetch:async()=>{throw Error("offline");}}};
   const health = await (await worker.fetch(new Request(base+"/health"),down)).json();
   assert.equal(health.mode,"catalog");
+  assert.equal(health.revision,catalog.revision);
   const first = catalog.index.film.split("\n",1)[0].split("\t");
   const query = {...film,q:first[1],channels:[first[3]]};
   const r = await worker.fetch(request("/search/stream",query),down);
@@ -43,5 +44,5 @@ test("fixed upstream, no browser credentials or private health details",async()=
     return Response.json({ok:true,database:{},reference_count:100});
   }}};
   const data=await (await worker.fetch(new Request(base+"/health",{headers:{cookie:"test"}}),env)).json();
-  assert.deepEqual(data,{ok:true,mode:"live",public:true});
+  assert.deepEqual(data,{ok:true,mode:"live",revision:catalog.revision,public:true});
 });

@@ -10,7 +10,7 @@ const normalize = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const event = (name, v) => "event: " + name + "\ndata: " + JSON.stringify(v) + "\n\n";
 
 function offline(path, q) {
-  if (path === "/health") return json({ ok: true, mode: "catalog", pansou_configured: false,
+  if (path === "/health") return json({ ok: true, mode: "catalog", revision: catalog.revision, pansou_configured: false,
     catalog_channels: catalog.channels, indexes: catalog.counts, public: true });
   if (path === "/discover") return json({ trending: [], ready: [], public: true });
   if (path === "/quality") return json({});
@@ -111,7 +111,7 @@ async function handle(req, env, path) {
     if (!contentType.startsWith("application/json")) return offline(path,query);
     if (path === "/health") {
       const {ok,pansou_configured,catalog_channels,indexes}=await upstream.json();
-      return json({ok,pansou_configured,catalog_channels,indexes,mode:"live",public:true});
+      return json({ok,pansou_configured,catalog_channels,indexes,mode:"live",revision:catalog.revision,public:true});
     }
     if (path === "/discover") {
       const {trending,ready}=await upstream.json();

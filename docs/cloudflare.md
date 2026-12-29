@@ -2,6 +2,8 @@
 
 [公网首页](https://sourcescout.heyedwardchen.com/) · [运行状态](https://sourcescout.heyedwardchen.com/health)
 
+GitHub 的 main 分支推送触发生产构建，其他分支关闭预览。核对 /health 返回的 revision 与 git rev-parse --short=12 HEAD，可以确认公网实际运行的 Worker 版本。
+
 ## 服务边界
 
 公网 Worker 托管 web 目录，按固定路径转发搜索、进度、热榜和来源评分。VPC Service 只连接专用 Tunnel 对应的 127.0.0.1:18778。公网端不转发浏览器 Cookie、身份凭据、清空热榜或 include_known 查询。每个 IP 在单个边缘节点每分钟最多发起 15 次搜索、180 次读取。公网数据库独立于 18770 的本地数据库，浏览器主动搜索可能计入本站近 7 天热榜，公网展示至少出现 3 次的词。请勿在搜索框输入敏感信息。
