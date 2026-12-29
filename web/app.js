@@ -102,6 +102,7 @@ const channelNames = new Map([
   ["magnet", "磁力链接"],
   ["ed2k", "电驴链接"],
 ]);
+const methods = {api:"网盘 API",http:"HTTP 检测",browser:"浏览器检测",legacy:"历史检测"};
 const status = {
   link: ["仅链接", ""],
   file_match: ["文件匹配", "pass"],
@@ -133,8 +134,9 @@ const detailText = {
 };
 const reasons = {
   queued: "后台检测中，完成后自动更新。",
+  "rate limited": "网盘暂时限制请求，请稍后再试。",
   "partial directory": "只检查了部分目录。",
-  limit: "每次最多检测 32 个分享，单个平台最多 16 个。",
+  limit: "本轮检测已结束。",
   "share blocked": "网盘明确提示该分享内容无法访问。",
   "share cancelled or invalid": "网盘提示分享已取消、过期或链接无效。",
   "directory visible": "可以查看分享目录，尚未核对到目标文件。",
@@ -155,6 +157,9 @@ let kind = "film",
   rotation = 0,
   current = null,
   watching = null,
+  submittingChecks = false,
+  pendingChecks = 0,
+  quotaReached = false,
   rows = new Map(),
   stats = new Map(),
   started,
@@ -365,7 +370,7 @@ function statusGroup(state) {
   return status[state]?.[1] === "pass" ? "pass" : state;
 }
 function row(v, article, { size, formats }, [label, tone]) {
-  if (v.reason === "queued") label = "待检测";
+  if (v.reason === "queued") [label,tone] = ["检测中", "wait"];
   const format = formats[0] === "未知格式" ? "—" : formats.join(" / ");
   const line = el("div", "", "line"),
     title = el("button", "", "title"),
@@ -376,9 +381,20 @@ function row(v, article, { size, formats }, [label, tone]) {
   if (v.type === "catalog" && v.url.includes("wikidata.org/")) titleText.append(el("small", v.url.split("/").slice(-1)[0]));
   title.append(glyph, titleText);
   title.title = "查看文件与来源";
-  const state = el("span", "", `state ${tone}`);
-  state.title = reasons[v.reason] || detailText[v.state] || label;
-  state.append(icon(["pass", "fail", "wait"].includes(tone) ? tone : "info", 15), label);
+  const state = el(v.can_check ? "button" : "span", "", `state ${tone}`);
+  const method = methods[v.method];
+  if (v.can_check) {
+    state.type = "button";
+    state.classList.add("checkOne");
+    state.title = "检测此链接";
+    state.append(icon("refresh", 14), "检测链接");
+    state.onclick = () => moreChecks(v.url);
+  } else {
+    state.title = [method, reasons[v.reason] || detailText[v.state] || label].filter(Boolean).join(" · ");
+    const mark = icon(["pass", "fail", "wait"].includes(tone) ? tone : "info", 15);
+    if (tone === "wait") mark.classList.add("spin");
+    state.append(mark, label);
+  }
   const tools = el("div", "", "tools"),
     detail = el("div", "", "detail");
   detail.hidden = article.dataset.open !== "yes";
@@ -417,8 +433,13 @@ function row(v, article, { size, formats }, [label, tone]) {
           .join("　"),
       ),
     );
-  if (v.checked_at)
-    detail.append(el("p", "上次检测　" + new Date(v.checked_at * 1000).toLocaleString("zh-CN")));
+  if (v.checked_at) {
+    const at = new Date(v.checked_at * 1000).toLocaleString("zh-CN");
+    const time = v.check_ms > 0 ? (v.check_ms / 1000).toFixed(1) + " 秒" : "";
+    const meta = el("p", [method || "上次检测", at, time].filter(Boolean).join(" · "));
+    if (v.expires_at) meta.title = "检测结果有效至 " + new Date(v.expires_at * 1000).toLocaleString("zh-CN");
+    detail.append(meta);
+  }
   if (v.access_code) detail.append(el("p", "访问码　" + v.access_code));
   if (v.folder) detail.append(el("p", v.folder));
   if (v.files?.length) {
@@ -516,7 +537,7 @@ function render() {
       group = statusGroup(v.state);
     const hiddenByDefault = group === "expired" || group === "blocked";
     if (hiddenByDefault) unavailable++;
-    if (v.reason === "queued" && !state) {
+    if (v.reason === "queued" && !state && !previous.has(v.url)) {
       pending++;
       continue;
     }
@@ -526,7 +547,8 @@ function render() {
       (src && src !== origin) ||
       (format && !d.formats.includes(format)) ||
       (range && range !== d.range) ||
-      (state ? state !== "all" && state !== group : hiddenByDefault)
+      (state.startsWith("via:") ? v.method !== state.slice(4) :
+        state ? state !== "all" && state !== group : hiddenByDefault)
     )
       continue;
     const article = previous.get(v.url) || el("article");
@@ -573,6 +595,16 @@ function render() {
             ? "没有符合筛选条件的结果。"
             : "没有匹配的资源，试试其他关键词或类别。";
   $("stop").hidden = !current;
+  const remaining = items.filter(v => v.can_check && (!src || src === source(v))).length;
+  const busy = submittingChecks || pendingChecks > 0;
+  const more = $("moreChecks");
+  more.hidden = !!current || (!remaining && !busy) || quotaReached;
+  more.disabled = busy;
+  const mark = icon("refresh", 15);
+  if (busy) mark.classList.add("spin");
+  more.replaceChildren(mark, busy ? "检测中" : "继续检测");
+  more.title = remaining + " 条链接可分批检测";
+  for (const b of $("rows").querySelectorAll(".checkOne")) b.disabled = busy || quotaReached;
   $("error").hidden = !message;
   $("error").textContent = message;
   const complete = [...stats.values()].filter(Boolean),
@@ -605,6 +637,8 @@ $("stop").onclick = () => {
 };
 let nextRender;
 function showSnapshot(data, first) {
+  pendingChecks = data.pending || 0;
+  quotaReached = data.pause === "quota";
   // Keep expanded rows and keyboard focus when an unrelated check finishes.
   rows = new Map(
     data.items.map((v) => {
@@ -615,6 +649,8 @@ function showSnapshot(data, first) {
         !first &&
         prev.checked_at === v.checked_at &&
         prev.state === v.state &&
+        prev.can_check === v.can_check &&
+        prev.method === v.method &&
         JSON.stringify(prev.possible_mirrors) === JSON.stringify(v.possible_mirrors)
           ? prev
           : v,
@@ -628,11 +664,49 @@ function showSnapshot(data, first) {
   const unchecked = data.items.filter((v) => v.state === "unchecked").length;
   if (data.pending) summary.push(data.pending + " 条后台检测中");
   else if (started.verify && unchecked) summary.push(unchecked + " 条未检测");
+  if (quotaReached) summary.push("今日检测额度已用完");
+  else if (data.pause === "cooldown") summary.push("网盘暂时限流，请稍后再试");
   if (!summary.length) summary.push("搜索完成");
   if (data.mode === "catalog") summary.push("仅搜索云端目录");
   if (first && data.cached) summary.push("缓存命中");
   if (first) summary.push(data.ms < 100 ? "不到 0.1 秒" : (data.ms / 1000).toFixed(1) + " 秒");
   $("progress").textContent = summary.join(" · ");
+}
+
+$("moreChecks").onclick = () => moreChecks();
+async function moreChecks(target) {
+  if (current || submittingChecks || pendingChecks || quotaReached) return;
+  const drive = [...channelNames].find(([, label]) => label === $("sourceFilter").value)?.[0];
+  const request = started;
+  watching?.abort();
+  const controller = new AbortController();
+  watching = controller;
+  submittingChecks = true;
+  message = "";
+  render();
+  try {
+    const response = await fetch("/search/check", {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...request, target, drive: target ? undefined : drive }),
+    });
+    if (controller.signal.aborted) return;
+    if (!response.ok)
+      throw Error(response.status === 404 ? "搜索结果已过期，请重新搜索。" :
+        response.status === 429 ? "请求过于频繁，请稍后再试。" : "暂时无法检测，请稍后重试。");
+    const data = await response.json();
+    if (controller.signal.aborted) return;
+    showSnapshot(data, false);
+    if (data.pending) watchChecks(request);
+  } catch (error) {
+    if (!controller.signal.aborted) message = error instanceof TypeError ? "暂时无法连接检测服务。" : error.message;
+  } finally {
+    if (!controller.signal.aborted) {
+      submittingChecks = false;
+      render();
+    }
+  }
 }
 
 function watchChecks(request) {
@@ -659,7 +733,9 @@ function watchChecks(request) {
     } catch {
       if (signal.aborted) return;
       if (++failures >= 3) {
+        pendingChecks = 0;
         $("progress").textContent = "进度更新中断，请重新搜索";
+        render();
         return;
       }
     }
@@ -762,6 +838,9 @@ $("form").onsubmit = async (ev) => {
   current?.abort();
   const controller = new AbortController();
   current = controller;
+  submittingChecks = false;
+  pendingChecks = 0;
+  quotaReached = false;
   started = {
     q,
     kind,

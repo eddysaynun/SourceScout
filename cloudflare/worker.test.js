@@ -285,3 +285,40 @@ test("channel selection uses observed coverage, not just its name", () => {
   assert.equal(feeds[0], "quarkfree");
   assert(!feeds.includes("qukanmovie"));
 });
+test("manual checks accept only selected entries in the exact cached query", { skip: !sqlite }, async (t) => {
+  const DB = database(),
+    env = { DB },
+    pending = [],
+    ctx = { waitUntil: (p) => pending.push(p) };
+  const api = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (url.startsWith("https://t.me/")) return new Response('<div class="tgme_channel_info"></div>');
+    api.push(JSON.parse(opts.body).pwd_id);
+    return Response.json({ code: 41011 }, { status: 404 });
+  });
+  const row = parseFeed("film", "demo", html).items[0];
+  const list = Array.from({ length: 7 }, (_, i) => ({ ...row, url: row.url + i }));
+  await saveResources(DB, "film", list);
+  const q = { ...film, verify: true };
+  const manual = (extra) => worker.fetch(request("/search/check", { ...q, ...extra }), env, ctx);
+  assert.equal((await manual({ target: list[0].url })).status, 404);
+  assert.equal((await manual({ target: 123 })).status, 400);
+  assert.equal((await manual({ drive: "uc" })).status, 400);
+  await worker.fetch(request("/search", q), env, ctx);
+  await Promise.all(pending);
+  const read = async () => (await worker.fetch(request("/search/status", q), env, ctx)).json();
+  const remaining = (await read()).items.filter((v) => v.can_check);
+  assert.equal(remaining.length, 2);
+  assert.equal((await manual({ target: "https://pan.quark.cn/s/other" })).status, 404);
+  assert.equal((await manual({ target: "https://other.invalid/" })).status, 404);
+  assert.equal((await manual({ target: remaining[0].url, q: "another" })).status, 404);
+  assert.equal(api.length, 5);
+  assert.equal((await manual({ target: remaining[1].url })).status, 200);
+  await Promise.all(pending);
+  assert.equal(api.length, 6);
+  assert.equal(api.at(-1), remaining[1].url.split("/").pop());
+  assert.equal((await manual({ drive: "quark" })).status, 200);
+  await Promise.all(pending);
+  assert.equal(api.length, 7);
+  assert.equal((await read()).items.filter((v) => v.can_check).length, 0);
+});

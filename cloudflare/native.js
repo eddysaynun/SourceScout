@@ -1,3 +1,4 @@
+import { parseTarget } from "./drives.js";
 import { indexed } from "./index.js";
 import { catalog, checked, merge, norm, now, shares } from "./common.js";
 import { applyChecks, fileCheck, saveCheck } from "./checks.js";
@@ -52,6 +53,10 @@ function rank(v, scores) {
 }
 function summarize(q, items, sources, start, cached) {
   const groups = new Set(items.map((v) => norm(v.title)));
+  if (q.verify)
+    for (const v of items) {
+      if (!v.checked_at && !v.checking && v.state === "link" && parseTarget(v)) v.can_check = true;
+    }
   return {
     mode: "cloudflare",
     query: q,
@@ -67,7 +72,7 @@ function summarize(q, items, sources, start, cached) {
   };
 }
 const cacheKey = (q) => JSON.stringify([2, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
-export async function search(env, ctx, q, status, emit = () => {}) {
+export async function search(env, ctx, q, status, emit = () => {}, selection) {
   const start = Date.now(),
     db = env.DB,
     key = cacheKey(q);
@@ -80,14 +85,30 @@ export async function search(env, ctx, q, status, emit = () => {}) {
     );
     for (const stat of sources) emit("source", { stat, items: [] });
     let results = await applyChecks(db, q, items);
-    if (!status && q.verify && (await schedule(env, ctx, results))) results = await applyChecks(db, q, items);
-    return summarize(
+    // A manual request can only select entries in this exact live snapshot.
+    // Never pass a client-supplied target to fetch or to the queue.
+    const candidates = selection
+      ? results.filter(
+          (v) =>
+            (!selection.target || selection.target === v.url) &&
+            (!selection.drive || selection.drive === v.type),
+        )
+      : results;
+    if (selection?.target && !candidates.length) return null;
+    const started = (!status || selection) && q.verify ? await schedule(env, ctx, candidates) : 0;
+    if (started) results = await applyChecks(db, q, items);
+    const snapshot = summarize(
       q,
       results.sort((a, b) => Number(checked(b)) - Number(checked(a))),
       sources,
       start,
       true,
     );
+    if (selection && !started && !snapshot.pending && candidates.some((v) => v.can_check)) {
+      const { search } = await usage(db);
+      snapshot.pause = search.used >= search.limit ? "quota" : "cooldown";
+    }
+    return snapshot;
   }
   if (status) return null;
   const scores = getJob(db, "quality", {}).catch(() => ({}));

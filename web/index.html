@@ -96,6 +96,7 @@
           <h1>搜索结果 <span id="count"></span></h1>
           <span id="progress" role="status"></span>
           <button id="stop" type="button">停止</button>
+          <button id="moreChecks" type="button" hidden>继续检测</button>
         </div>
         <details id="sources">
           <summary>
@@ -141,6 +142,12 @@
             <option value="blocked">已屏蔽</option>
             <option value="expired">已失效</option>
             <option value="wrong_type">类型不符</option>
+            <optgroup label="检测方式">
+              <option value="via:api">网盘 API</option>
+              <option value="via:http">HTTP 检测</option>
+              <option value="via:browser">浏览器检测</option>
+              <option value="via:legacy">历史检测</option>
+            </optgroup>
           </select>
           <button id="clearFilters" type="button" hidden>清除筛选</button>
         </div>

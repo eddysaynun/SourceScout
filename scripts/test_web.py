@@ -39,6 +39,21 @@ class Fixture(SimpleHTTPRequestHandler):
         self.server.web = self.headers.get("X-SourceScout")
         self.server.query = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200)
+        if self.path == "/search/check":
+            target = self.server.query.get("target")
+            self.server.checked = target
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            rows = [dict(v) for v in self.server.final["items"]]
+            for v in self.server.final["items"]:
+                if v.get("can_check") and (target is None or v["url"] == target):
+                    v.update(can_check=False, state="file_match", checked_at=1700000000,
+                             check_ms=680, method="api", files=[dict(name="流浪地球.mkv", size="10987654321")])
+            for v in rows:
+                if v.get("can_check") and (target is None or v["url"] == target):
+                    v.update(can_check=False, state="unchecked", reason="queued")
+            self.wfile.write(json.dumps(dict(items=rows, pending=1)).encode())
+            return
         if self.path == "/search/status":
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -54,6 +69,16 @@ class Fixture(SimpleHTTPRequestHandler):
         stat = dict(source="pan:tg", count=3)
         send("start", ["pan:tg"])
         send("source", dict(stat=stat, items=candidates))
+        if self.server.query["q"] == "流浪地球":
+            for index, v in enumerate(candidates):
+                v.update(title=["流浪地球 · 4K 修复版", "流浪地球 电影合集", "流浪地球 第二部"][index],
+                         sources=["tg:quarkfree"], state="link", can_check=True)
+            candidates[0].update(can_check=False, state="file_match", checked_at=1700000000,
+                                 method="http", files=[dict(name="流浪地球.mp4", size="3450000000")])
+            self.server.final = dict(items=candidates, pending=0, verified_groups=1)
+            send("done", dict(items=candidates, sources=[stat], cached=True, pending=0, ms=4,
+                              verified_groups=1))
+            return
         if self.server.query["q"] == "Queued":
             for item in candidates:
                 item.update(reason="queued")
@@ -158,6 +183,29 @@ class WebTest(unittest.TestCase):
             page.click("#freshList button")
             expect(page.locator("#stop")).to_be_hidden()
             self.assertEqual(server.query["channels"], ["115"])
+            page.fill("#q", "流浪地球")
+            page.click(".submit")
+            expect(page.locator("#moreChecks")).to_be_visible()
+            expect(page.locator(".checkOne")).to_have_count(2)
+            page.select_option("#sourceFilter", label="夸克网盘")
+            second = rows.nth(1)
+            second.locator(".title").click()
+            second.locator(".checkOne").click()
+            expect(second.locator(".detail")).to_contain_text("网盘 API")
+            self.assertTrue(server.checked.endswith("/sample1"))
+            expect(page.locator("#sourceFilter")).to_have_value("夸克网盘")
+            expect(page.locator(".checkOne")).to_have_count(1)
+            page.click("#moreChecks")
+            expect(page.locator("#moreChecks")).to_be_hidden()
+            self.assertIsNone(server.checked)
+            expect(page.locator(".checkOne")).to_have_count(0)
+            page.select_option("#statusFilter","via:api")
+            expect(rows).to_have_count(2)
+            page.select_option("#statusFilter","via:http")
+            expect(rows).to_have_count(1)
+            for width in (320,375,414,768,1360):
+                page.set_viewport_size({"width":width,"height":850})
+                self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
             browser.close()
 
 

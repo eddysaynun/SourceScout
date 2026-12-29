@@ -8,6 +8,7 @@ const api = new Map([
   ["/quality", "GET"],
   ["/search/stream", "POST"],
   ["/search/status", "POST"],
+  ["/search/check", "POST"],
   ["/search", "POST"],
 ]);
 const noCache = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -28,7 +29,7 @@ function offline(path, q) {
     });
   if (path === "/discover") return json({ trending: [], ready: [], public: true });
   if (path === "/quality") return json({});
-  if (path === "/search/status") return json({ error: "cache unavailable" }, 503);
+  if (path === "/search/status" || path === "/search/check") return json({ error: "cache unavailable" }, 503);
   const now = Date.now();
   const channels = q.channels;
   const terms = [q.q, ...q.aliases].map(normalize).filter(Boolean);
@@ -89,7 +90,7 @@ function offline(path, q) {
   });
 }
 
-async function parseQuery(req) {
+async function parseQuery(req, manual) {
   if (!req.headers.get("content-type")?.startsWith("application/json")) return;
   if (Number(req.headers.get("content-length")) > 4096 || !req.body) return;
   let size = 0,
@@ -123,21 +124,37 @@ async function parseQuery(req) {
         ? ["official", "quark"]
         : ["official"];
   if (!Array.isArray(channels) || channels.length > 16 || channels.some((c) => !allowed.includes(c))) return;
-  return { kind, q: q.trim(), aliases, channels, verify: verify === true, async: true };
+  const query = {
+    kind,
+    q: q.trim(),
+    aliases,
+    channels: [...new Set(channels)],
+    verify: verify === true,
+    async: true,
+  };
+  if (manual) {
+    if (!query.verify) return;
+    const { target, drive } = input;
+    if (target !== undefined && (typeof target !== "string" || !target || target.length > 1200)) return;
+    if (drive !== undefined && !channels.includes(drive)) return;
+    query.selection = { target, drive };
+  }
+  return query;
 }
 
 async function handle(req, env, path, ctx) {
   if (req.method !== api.get(path)) return json({ error: "method not allowed" }, 405);
   const ip = req.headers.get("cf-connecting-ip") || "local";
   const isSearch = path === "/search/stream" || path === "/search";
-  const limiter = isSearch ? env.SEARCHES : env.POLLS;
+  const manual = path === "/search/check";
+  const limiter = isSearch || manual ? env.SEARCHES : env.POLLS;
   if (limiter && !(await limiter.limit({ key: ip })).success)
     return json({ error: "too many requests" }, 429);
   let query;
   if (req.method === "POST") {
     if (req.headers.has("origin") && req.headers.get("origin") !== new URL(req.url).origin)
       return json({ error: "invalid origin" }, 403);
-    query = await parseQuery(req).catch(() => null);
+    query = await parseQuery(req, manual).catch(() => null);
     if (!query) return json({ error: "invalid search" }, 400);
   }
   if (!env.DB) return offline(path, query);
@@ -148,7 +165,8 @@ async function handle(req, env, path, ctx) {
       if (hit) ctx.waitUntil(hit);
     }
     if (path !== "/search/stream") {
-      const result = await search(env, ctx, query, !isSearch);
+      const { selection, ...q } = query;
+      const result = await search(env, ctx, q, !isSearch, undefined, selection);
       return result ? json(result) : json({ error: "snapshot expired" }, 404);
     }
     const encoder = new TextEncoder();

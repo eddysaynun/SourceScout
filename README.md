@@ -25,6 +25,10 @@ curl -N https://sourcescout.heyedwardchen.com/search/stream \
 
 文件名与格式匹配、文件开头可读或模型清单可见，均只表示对应证据成立。仅链接、目录可读、无法确认和需要登录均不计入检测通过。结果不保证完整下载或文件安全。请使用有权访问的内容，避免提交敏感信息。
 
+自动检测开启时，点击结果中的「检测链接」可单独检测，「继续检测」会按当前来源追加一批。展开标题可查看检测方式、时间、文件名与大小。检测状态下拉框可按网盘 API、HTTP、浏览器或历史检测筛选。
+
+`POST /search/check` 只接受尚未过期的搜索快照。在原请求上可加 `target` 指定该快照中的一个链接，也可传 `drive` 限定网盘。未命中快照或目标返回 404，登录或验证码要求不会被绕过。
+
 ## 开发
 
 云端入口为 [cloudflare/worker.js](cloudflare/worker.js)，数据表见 [schema.sql](cloudflare/schema.sql)。在 Node 24 和 Python 3 环境运行 `npm ci`、`npm test` 可验证构建和 Worker 行为。测试使用内存数据库。仓库保留早期 Go 验证代码和[历史实验记录](docs/coverage.md)，其中的启动方式、来源和性能数据不代表当前生产环境。
