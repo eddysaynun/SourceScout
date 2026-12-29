@@ -437,6 +437,8 @@ function configure(tags, auto) {
 }
 $("tune").onclick = () => {
   configure(reader.preferences, reader.adaptive);
+  // WebKit doesn't focus a clicked button. Give the dialog a return target.
+  $("tune").focus({ preventScroll: true });
   $("interests").showModal();
 };
 $("restoreInterests").onclick = () => configure([], true);

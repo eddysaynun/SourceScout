@@ -2,6 +2,7 @@ import { linkProviders, externalDrives, looksLikeLink } from "./links.js";
 import { suggest } from "./suggest.js";
 import { t as tr, english as isEnglish, locale, count } from "./i18n.js";
 import { attributes } from "./attributes.js";
+import { editionLanguages } from "./languages.js";
 import { updateSelection } from "./selection.js";
 import { compact, keywords, identifier, repo } from "./query.js";
 import { channelNames } from "./picks.js";
@@ -279,6 +280,22 @@ function reference(v) {
   const id = identifier(v.url);
   if (id?.kind === "paper") return (id.type === "arxiv" ? "arXiv " : "DOI ") + id.q;
 }
+const languages = new WeakMap(),
+  namesByLocale = new Map();
+function languageCodes(v) {
+  if (!languages.has(v)) languages.set(v, editionLanguages(v.language));
+  return languages.get(v);
+}
+function languageName(code) {
+  if (!Intl.DisplayNames) return code.toUpperCase();
+  const lang = locale();
+  if (!namesByLocale.has(lang))
+    namesByLocale.set(lang, new Intl.DisplayNames([lang], { type: "language", fallback: "none" }));
+  return namesByLocale.get(lang).of(code) || code.toUpperCase();
+}
+function languageLabel(v, category) {
+  return category === "book" ? languageCodes(v).map(languageName).join(" / ") : v.language?.toUpperCase();
+}
 function describe(v) {
   if (!/^https?:\/\//i.test(v.url)) return;
   let url;
@@ -305,6 +322,9 @@ function describe(v) {
     },
     get origin() {
       return source(v);
+    },
+    get language() {
+      return languageLabel(v, category);
     },
     get method() {
       return tr(methods[v.method]);
@@ -333,7 +353,7 @@ function row(v, article, { size, formats }, [label, tone]) {
   glyph.append(icon(kind, 19));
   const labelText = displayName(v);
   const titleText = el("span", labelText, "resultTitle");
-  const credit = [v.author, v.year, v.language?.toUpperCase()].filter(Boolean).join(" · ");
+  const credit = [v.author, v.year, languageLabel(v, kind)].filter(Boolean).join(" · ");
   if (credit) titleText.append(el("small", credit));
   if (v.type === "catalog" && v.url.includes("wikidata.org/"))
     titleText.append(el("small", v.url.split("/").slice(-1)[0]));
@@ -417,9 +437,9 @@ function row(v, article, { size, formats }, [label, tone]) {
           : v.matched_by === "author"
             ? tr("作者匹配")
             : "";
-    detail.append(
-      el("p", [evidence, article.choice?.reference, why].filter(Boolean).join(" · "), "provenance"),
-    );
+    const id = article.choice?.reference;
+    const origin = id?.startsWith(evidence + " ") ? "" : evidence;
+    detail.append(el("p", [origin, id, why].filter(Boolean).join(" · "), "provenance"));
     const reason = v.local
       ? tr("仅在本机识别，未检测链接内容。")
       : tr(reasons[v.reason]) || tr(detailText[v.state]);
@@ -482,6 +502,7 @@ $("filters").querySelector(".refine").prepend(icon("search", 17));
 $("refine").oninput = render;
 function clearFilters() {
   selectedFacets.clear();
+  facetsExpanded = false;
   $("orderBy").value = "";
   for (const f of filters) f.value = "";
 }
@@ -511,12 +532,14 @@ let snapshot,
   stopped = false;
 const selectedFacets = new Set(),
   parsedFacets = new WeakMap();
+let facetsExpanded = false;
 function tags(v) {
   let specs = parsedFacets.get(v);
   if (specs) return specs;
   const attrs = attributes(kind, [v.title, v.folder, v.year].filter(Boolean).join(" "));
-  if (v.media) attrs["介质"] = v.media;
+  if (v.media && kind !== "book") attrs["介质"] = v.media;
   specs = Object.entries(attrs).flatMap(([k, value]) => value.split(" / ").map((s) => k + ":" + s));
+  if (kind === "book") for (const code of languageCodes(v)) specs.push("语言:" + code);
   parsedFacets.set(v, specs);
   return specs;
 }
@@ -533,7 +556,7 @@ function renderFacets(counts) {
   const container = $("facets");
   const keys = [...counts.keys()].filter((k) => counts.get(k) < rows.size && !k.startsWith("年份:"));
   keys.sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
-  const shown = new Set([...keys.slice(0, 8), ...selectedFacets]);
+  const shown = new Set([...(facetsExpanded ? keys : keys.slice(0, 8)), ...selectedFacets]);
   container.hidden = !shown.size;
   const prior = new Map([...container.children].map((b) => [b.dataset.key, b]));
   let previous;
@@ -542,10 +565,12 @@ function renderFacets(counts) {
     const b = prior.get(key) || el("button");
     b.type = "button";
     b.dataset.key = key;
-    const label = formatLabel(name);
+    const label = field === "语言" ? languageName(name) : formatLabel(name);
     b.title = tr(field) + " · " + label;
+    const total = String(counts.get(key) || 0);
+    b.setAttribute("aria-label", b.title + " (" + total + ")");
     b.setAttribute("aria-pressed", String(selectedFacets.has(key)));
-    b.replaceChildren(label, el("span", String(counts.get(key) || 0)));
+    b.replaceChildren(label, el("span", total));
     b.onclick = () => {
       if (!selectedFacets.delete(key)) selectedFacets.add(key);
       render();
@@ -556,6 +581,22 @@ function renderFacets(counts) {
     }
     previous = b;
     prior.delete(key);
+  }
+  const extra = keys.slice(8).filter((key) => !selectedFacets.has(key));
+  if (extra.length) {
+    const more = prior.get("more") || el("button");
+    more.type = "button";
+    more.dataset.key = "more";
+    more.textContent = facetsExpanded ? tr("收起") : tr("显示更多") + " (" + extra.length + ")";
+    more.setAttribute("aria-expanded", String(facetsExpanded));
+    more.onclick = (event) => {
+      facetsExpanded = !facetsExpanded;
+      renderFacets(counts);
+      if (facetsExpanded && event.detail === 0)
+        [...container.children].find((b) => b.dataset.key === extra[0])?.focus();
+    };
+    if (!more.isConnected) container.append(more);
+    prior.delete("more");
   }
   for (const b of prior.values()) b.remove();
 }

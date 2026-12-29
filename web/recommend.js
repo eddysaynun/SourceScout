@@ -8,15 +8,19 @@ const concepts = {
   太空探索:
     /星际穿越|太空|火星|三体|星球|宇宙|沙丘|时间简史|天文|航天|银河|流浪地球|地球脉动|黑洞|星际|阿波罗|星云|地球升起|月球|太阳系|日全食|spaceflight|apollo|moon|nasa|nebula|mars/,
   自然风光: /极光|海浪|大峡谷|海底|地球脉动|海洋|自然|纪录片|野生动物|wildlife|ocean|nature/,
+  户外旅行: /现在就出发|旅行|户外|露营|徒步|大峡谷|极光|城市夜景|travel|camping|hiking/,
   科幻: /星际|三体|流浪地球|阿凡达|火星|科幻|沙丘|机器人|盗梦|海底两万里|星球|银河|黑客帝国|未来/,
-  奇幻冒险: /魔戒|指环王|西游记|哈利波特|奇幻|阿凡达|千与千寻|哈尔|少年派|海底两万里|小王子|冒险/,
+  奇幻冒险:
+    /魔戒|指环王|西游记|哈利波特|奇幻|阿凡达|千与千寻|哈尔|少年派|海底两万里|小王子|冒险|爱丽丝梦游仙境/,
   动画: /千与千寻|哈尔|机器人总动员|疯狂动物城|寻梦环游记|动画|动漫|宫崎骏|龙猫|哪吒/,
   悬疑: /悬疑|盗梦空间|漫长的季节|推理|死神来了|楚门的世界|肖申克|福尔摩斯|侦探|黑镜/,
+  惊悚: /惊悚|恐怖|死神来了|瘴气营地|黑镜|horror|thriller/,
   剧情: /活着|平凡的世界|肖申克|楚门的世界|漫长的季节|甄嬛|大明王朝|剧情|追风筝|三体/,
   历史人文: /史记|大明王朝|红楼梦|三国|水浒|甄嬛|乡土中国|人类简史|西游记|历史|纪录片|地球脉动|人文/,
-  文学: /红楼梦|活着|百年孤独|挪威的森林|苏菲的世界|小王子|傲慢与偏见|月亮与六便士|围城|局外人|平凡的世界|追风筝|呐喊|文学|novel|austen/,
+  文学: /红楼梦|活着|百年孤独|挪威的森林|苏菲的世界|小王子|傲慢与偏见|月亮与六便士|围城|局外人|平凡的世界|追风筝|呐喊|文学|novel|austen|爱丽丝梦游仙境/,
   影像创作:
-    /obsstudio|blender|vlc|krita|inkscape|gimp|handbrake|iina|audacity|剪辑|录屏|视频|图像|摄影|绘画|adobe|ffmpeg/,
+    /obsstudio|blender|vlc|krita|inkscape|gimp|handbrake|iina|audacity|剪辑|录屏|视频|图像|摄影|夜景|街拍|绘画|adobe|ffmpeg|photography/,
+  音乐与音频: /爵士乐|寻梦环游记|音乐|音频|录音|播客|混音|jazz|music|audio|podcast|audacity|ffmpeg/,
   开发工具:
     /visualstudiocode|iterm|docker|orbstack|git|wireshark|terminal|python|javascript|vscode|开发|编程|编辑器|vim/,
   阅读写作: /zotero|calibre|obsidian|notion|libreoffice|sublimetext|写作|笔记|读书|阅读|office|文献/,

@@ -1,6 +1,7 @@
 import { item, readJSON } from "./common.js";
 import { compatible, matchesTitle } from "./relevance.js";
 import { synonyms } from "../web/query.js";
+import { editionLanguages } from "../web/languages.js";
 
 const simple = (v, max = 260) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
 const year = (v) => String(v ?? "").match(/^(1[0-9]{3}|20[0-9]{2})(?:\b|$)/)?.[1];
@@ -48,7 +49,7 @@ export async function archiveBooks(q, isbn) {
       ? parts.map((word) => 'creator:"' + word + '"').join(" AND ")
       : 'creator:"' + text + '"';
   const term = isbn ? "isbn:" + isbn : '(title:"' + text + '" OR (' + creator + "))";
-  const rows = await archive("mediatype:texts AND " + term, isbn ? ["isbn"] : []);
+  const rows = await archive("mediatype:texts AND " + term, isbn ? ["isbn", "language"] : ["language"]);
   const out = [];
   for (const d of rows) {
     if (d.mediatype !== "texts") continue;
@@ -66,14 +67,10 @@ export async function archiveBooks(q, isbn) {
     } else if (!matchesTitle(q, d.title) && !authors.some((name) => matchesTitle(q, name + " " + d.title)))
       continue;
     out.push(
-      result(
-        d.title,
-        "https://archive.org/details/" + d.identifier,
-        "text",
-        authors.join(", "),
-        d.year,
-        isbn ? { id_match: true } : {},
-      ),
+      result(d.title, "https://archive.org/details/" + d.identifier, "text", authors.join(", "), d.year, {
+        language: editionLanguages(d.language).join("; "),
+        ...(isbn ? { id_match: true } : {}),
+      }),
     );
   }
   return out;

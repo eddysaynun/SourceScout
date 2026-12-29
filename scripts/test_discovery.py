@@ -9,6 +9,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from benchmark_ui import WEB, BrowserServer, Site, snapshot
 
+ENGINE = os.getenv("SCOUT_BROWSER", "chromium")
+
 
 class DiscoveryTest(unittest.TestCase):
     @classmethod
@@ -21,13 +23,18 @@ class DiscoveryTest(unittest.TestCase):
         cls.addClassCleanup(server.shutdown)
         pw = sync_playwright().start()
         cls.addClassCleanup(pw.stop)
-        cls.browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
+        if ENGINE == "chromium":
+            cls.browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
+        elif ENGINE in ("webkit", "firefox"):
+            cls.browser = getattr(pw, ENGINE).launch()
+        else:
+            raise ValueError(f"Unsupported SCOUT_BROWSER: {ENGINE}")
         cls.addClassCleanup(cls.browser.close)
 
     def visit(self, width=1366, lang="zh-CN", path=""):
         phone = width < 600
         p = self.browser.new_page(locale=lang, viewport={"width": width, "height": 844},
-                                  is_mobile=phone, has_touch=phone, reduced_motion="reduce")
+                                  is_mobile=phone and ENGINE != "firefox", has_touch=phone, reduced_motion="reduce")
         p.set_default_timeout(3800)
         self.addCleanup(p.close)
         errors = []
@@ -49,6 +56,15 @@ class DiscoveryTest(unittest.TestCase):
                 row["year"] = 2024
                 row["language"] = "zh"
                 row["files"][0]["name"] = f"BBC-test-{i}.mp4"
+            if body["kind"] == "book" and body["q"] in ("Jane Austen", "Jules Verne"):
+                languages = (["en", "fr", "en; fr", "und", "eng", None, "zh-Hans", "fre; fr"]
+                             if body["q"] == "Jane Austen" else "de en es fi fr he it ja nl zh".split())
+                data["items"] = [
+                    dict(title=f"{body['q']} edition {i}", url=f"https://www.gutenberg.org/ebooks/{i}",
+                         type="catalog", sources=["public:gutenberg"], state="metadata", language=code,
+                         media="text" if i % 2 else None)
+                    for i, code in enumerate(languages, 1)
+                ]
             if body["kind"] == "paper" and body["q"] == "Attention Is All You Need":
                 data["items"] = [
                     dict(title=body["q"], url=url, type="pdf" if src == "arxiv" else "catalog",
@@ -75,8 +91,15 @@ class DiscoveryTest(unittest.TestCase):
     def test_ime_keyboard_typo_and_explicit_search(self):
         p = self.visit()
         self.assertFalse(any(url.endswith("en.js") for url in self.requests))
+        # Firefox's fill() completes its own IME cycle, including compositionend.
+        # Keep the composition open until we assert that the menu is hidden.
+        p.focus("#q")
         p.locator("#q").dispatch_event("compositionstart")
-        p.fill("#q", "星季穿越")
+        p.locator("#q").evaluate("""q => {
+            q.value = "星季穿越";
+            q.dispatchEvent(new InputEvent("input", { bubbles: true, data: q.value,
+                isComposing: true, inputType: "insertCompositionText" }));
+        }""")
         expect(p.locator("#suggestions")).to_be_hidden()
         p.locator("#q").dispatch_event("compositionend")
         expect(p.locator(".suggestion").first).to_contain_text("星际穿越")
@@ -132,6 +155,56 @@ class DiscoveryTest(unittest.TestCase):
         p.goto(self.base)
         expect(p.locator("html")).to_have_attribute("lang", "en")
 
+    def test_edition_language_facets_survive_translation_and_count_each_version_once(self):
+        p = self.visit(320)
+        p.click("#kinds [data-id=book]")
+        self.search(p, "Jane Austen")
+        english = p.locator('#facets [data-key="语言:en"]')
+        french = p.locator('#facets [data-key="语言:fr"]')
+        expect(p.locator("#facets button")).to_have_count(3)
+        expect(english).to_have_text("英语3")
+        expect(french).to_have_text("法语3")
+        english.tap()
+        expect(p.locator("#rows article")).to_have_count(3)
+        p.click("#language")
+        expect(english).to_have_text("English3")
+        expect(english).to_have_attribute("aria-pressed", "true")
+        expect(p.locator("#rows")).to_contain_text("English / French")
+        p.click("#selectMode")
+        p.click("#chooseAll")
+        p.click("#compare")
+        expect(p.locator("#comparison")).to_contain_text("English / French")
+        p.keyboard.press("Escape")
+        p.click("#cancelSelection")
+        french.tap()
+        expect(p.locator("#rows article")).to_have_count(5)
+        expect(p.locator("#rows")).not_to_contain_text("edition 4")
+        expect(p.locator("#rows")).not_to_contain_text("edition 6")
+        p.click("#clearFilters")
+        expect(p.locator("#rows article")).to_have_count(8)
+        self.assertEqual(len(self.posts), 1)
+        self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+    def test_more_facets_reveal_rare_languages_and_keep_active_options_accessible(self):
+        p = self.visit(375, path="?lang=en")
+        p.click("#kinds [data-id=book]")
+        self.search(p, "Jules Verne")
+        more = p.locator('#facets [data-key="more"]')
+        expect(more).to_have_text("Show More (2)")
+        more.press("Enter")
+        expect(p.locator('#facets [data-key="语言:nl"]')).to_be_focused()
+        chinese = p.locator('#facets [data-key="语言:zh"]')
+        chinese.tap()
+        more.tap()
+        expect(chinese).to_have_attribute("aria-pressed", "true")
+        expect(more).to_have_text("Show More (1)")
+        expect(p.locator("#rows article")).to_have_count(1)
+        expect(p.locator("#rows")).to_contain_text("Chinese")
+        p.click("#clearFilters")
+        expect(more).to_have_text("Show More (2)")
+        expect(chinese).to_have_count(0)
+        self.assertEqual(len(self.posts), 1)
+
     def test_sticky_selection_and_lazy_file_filters(self):
         p = self.visit()
         self.search(p, "地球脉动")
@@ -165,7 +238,7 @@ class DiscoveryTest(unittest.TestCase):
         self.search(p, "Attention Is All You Need")
         expect(p.locator(".resultTitle small").first).to_have_text("Ashish Vaswani · 2017")
         p.locator("#rows .title").first.click()
-        expect(p.locator("#rows .provenance").first).to_contain_text("arXiv 1706.03762")
+        expect(p.locator("#rows .provenance").first).to_have_text("arXiv 1706.03762")
         p.click("#language")
         p.click("#selectMode")
         p.click("#chooseAll")
@@ -288,7 +361,8 @@ class DiscoveryTest(unittest.TestCase):
         self.assertTrue(all(url.startswith(self.base) for url in self.requests))
         self.assertEqual(1, len(self.posts))
 
-    def test_material_preferences_and_keyboard_focus(self):
+    @unittest.skipUnless(ENGINE == "chromium", "Media emulation requires the Chromium DevTools Protocol")
+    def test_material_transparency_and_forced_colors(self):
         p = self.visit(390)
         session = p.context.new_cdp_session(p)
         for name, setting in [("prefers-reduced-transparency","reduce"),("prefers-contrast","more"),
@@ -304,6 +378,9 @@ class DiscoveryTest(unittest.TestCase):
                 self.assertNotIn("rgba(", props[1])
                 self.assertEqual(props[2], "none")
         session.send("Emulation.setEmulatedMedia", {"features": []})
+
+    def test_reduced_motion_and_keyboard_focus(self):
+        p = self.visit(390)
         p.emulate_media(color_scheme="dark", reduced_motion="reduce")
         p.click("#tune")
         self.assertEqual(p.locator("#interests").evaluate("e => getComputedStyle(e).animationName"),"none")

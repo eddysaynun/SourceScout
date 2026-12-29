@@ -19,6 +19,10 @@
 | 粘贴分享地址 | [地址识别](../web/links.js)在浏览器运行。支持 Google Drive、OneDrive、Dropbox、Box、MEGA、MediaFire 和部分媒体页。原始分享地址不会当作搜索词发送。主动收藏或发起收藏后的登录续接可能暂存地址，保存时会写入私密草稿。 |
 | 前往其他站点搜索 | 展开后按当前分类生成原站入口，用户点击后才跳转。YouTube、Vimeo、SoundCloud 等没有提供站内实时索引。粘贴分享链接时隐藏这组入口。 |
 
+### 按版本语言筛选图书
+
+图书结果和对比表使用 Project Gutenberg 与 Internet Archive 提供的版本语言。[语言处理](../web/languages.js)按 [ISO 639 代码表](https://www.loc.gov/standards/iso639-2/php/code_list.php)合并同一种语言的不同代码，如 `fre`、`fra` 和 `fr`。多语版本在每种语言中各计一次。多选语言时显示任一语言命中的版本，切换界面语言会保留选择。未标注语言的记录保留在全部结果中，不根据标题或作者猜测。筛选在本地完成，超过 8 项可展开。
+
 ### 区分同名论文
 
 [学术查询](../cloudflare/research.js)按 DOI 去重，保留标识符不同的同名作品。[Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/tips-for-using-the-crossref-rest-api/) 等来源提供元数据时展示首位作者和年份。详情与对比表可以查阅标识符。明确指定的 arXiv 版本不会按同名论文扩展。18 个推荐标题关联了 16 条 [arXiv 原始记录](../cloudflare/arxiv.js)、[Nature 的综述](https://doi.org/10.1038/nature14539)和[图解 Transformer 原文](https://jalammar.github.io/illustrated-transformer/)。arXiv 年份为初次提交年。
@@ -28,6 +32,8 @@
 ## 推荐和隐私
 
 [推荐模块](../web/recommend.js)使用初始精选列表，结合用户选择的兴趣、当前页面内的搜索、新收录和热榜。每次学习将旧权重乘以 0.82，只在内存保留有限的主题权重和已看过的内置标题标识。首次访问时，当前热榜和新收录中已显示的条目移至推荐轮换的后段，中英文别名按同一标题处理。个性化排序优先考虑用户兴趣，同时降低首页相邻区域重复条目的分数。按最大边际相关性依次选取，降低同类主题重复出现的频率。关联推荐额外考虑跨类别的共同主题，并排除当前标题及其已知别名。
+
+[自动测试](../cloudflare/discovery.test.js)逐一检查内置标题的关联结果，并按分类检查有匹配内容的兴趣能否排在首位、前两批推荐是否重复。
 
 兴趣开关、主动选择的主题和最多 12 个主动保存的搜索保存在当前浏览器。关闭个性化不会关闭正常搜索所需的服务端处理。服务端仍需接收普通查询以检索、缓存和统计热榜，见[部署与运维](cloudflare.md#首页推荐与搜索热榜)。
 

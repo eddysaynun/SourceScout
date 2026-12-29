@@ -54,7 +54,7 @@ python3 scripts/benchmark_ui.py --startup --rows 8 --files 3 --web web
 python3 scripts/benchmark_ui.py --startup --rows 8 --files 3 --web cloudflare/generated/site
 ```
 
-中文首页的脚本请求从 10 个降至 1 个，脚本响应体合计从 29,821 降至 19,881 字节。首页用时从导航开始到推荐按钮可见的第一帧，首次搜索从提交到第一条结果可见。真实搜索还取决于网络、目录和上游服务。
+在 `0479984` 的测试中，中文首页的脚本请求从 10 个降至 1 个，脚本响应体合计从 29,821 降至 19,881 字节。首页用时从导航开始到推荐按钮可见的第一帧，首次搜索从提交到第一条结果可见。真实搜索还取决于网络、目录和上游服务。
 
 | 屏幕宽度 | 首页 | 首次搜索 |
 | --- | --- | --- |
@@ -66,6 +66,16 @@ python3 scripts/benchmark_ui.py --startup --rows 8 --files 3 --web cloudflare/ge
 `python3 scripts/benchmark_ui.py --account` 在本机 Chrome 中为每次测试创建新浏览器上下文，模拟 100 ms 网络延迟和已取得的访客会话。取 7 次测量的中位数。从点击事件计时，到邮箱输入框有宽度且可以输入的第一个动画帧结束。窄屏直接点按，宽屏先悬停 200 ms，悬停时间不计入结果。以 `b22f9d1` 版为基线，拆分知识库依赖并按用户意图预加载表单后，390px 从 460.0 ms 降至 181.6 ms，1440px 从 445.3 ms 降至 18.4 ms。结果不包含打开软键盘和身份服务响应的时间。
 
 另用 Playwright 的 WebKit 和 Firefox 在 320、390 和 1024 像素宽度检查了表单交互。没有使用真实第三方账号或发送邮件。
+
+### 跨浏览器回归
+
+安装对应的 Playwright 浏览器并构建后执行以下命令。Chrome 额外通过 DevTools 模拟减少透明度、提高对比度和强制颜色。WebKit 和 Firefox 跳过这一项，仍检查中英文、输入法、焦点还原、减少动态效果、图书语言筛选和多选对比。Firefox 使用窄视口和触摸事件。
+
+```sh
+for browser in chromium webkit firefox; do
+  SCOUT_BROWSER=$browser SCOUT_WEB=cloudflare/generated/site python3 -m unittest discover -s scripts -p test_discovery.py -v
+done
+```
 
 ### 文字配色
 

@@ -79,7 +79,7 @@ const names = {
     ["三体", "The Three-Body Problem"],
     ["动手学深度学习", "Dive into Deep Learning", "d2l"],
     ["海底两万里", "Twenty Thousand Leagues Under the Sea"],
-    ["爱丽丝梦游仙境", "Alice's Adventures in Wonderland"],
+    ["爱丽丝梦游仙境", "Alice's Adventures in Wonderland", "爱丽丝漫游奇境", "Alice in Wonderland"],
   ],
   software: [
     ["visual-studio-code", "VS Code", "Visual Studio Code", "microsoft/vscode"],

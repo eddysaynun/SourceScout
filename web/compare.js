@@ -84,7 +84,7 @@ export function show(all, compare, remove, save) {
     );
     field("作者", (v) => v.raw.author);
     field("标识符", (v) => v.reference);
-    field("语言", (v) => v.raw.language?.toUpperCase());
+    field("语言", (v) => v.language);
     for (const key of new Set(items.flatMap((v) => Object.keys(v.specs))))
       field(key, (v) =>
         v.specs[key]

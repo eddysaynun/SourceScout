@@ -12,7 +12,9 @@ import { ranked } from "./relevance.js";
 import worker from "./worker.js";
 import { suggest, titleFor } from "../web/suggest.js";
 import { sharedLink } from "../web/links.js";
-import { profile, recommend, related, tagsFor } from "../web/recommend.js";
+import { interests, profile, recommend, related, tagsFor } from "../web/recommend.js";
+import { picks } from "../web/picks.js";
+import { editionLanguages } from "../web/languages.js";
 import { t, count } from "../web/i18n.js";
 import en from "../web/en.js";
 
@@ -323,6 +325,41 @@ test("editorial preferences are explicit, adaptive concept weights fade, recomme
   assert.ok([...adaptive.visited].every((v) => !v.includes("private")));
 });
 
+test("each editorial title has a related work and each applicable interest gets a fresh rotation", () => {
+  for (const tag of interests) assert.ok(en[tag], tag);
+  for (const [type, titles] of Object.entries(picks)) {
+    const kind = type === "systems" ? "software" : type;
+    const tags = new Set();
+    for (const title of titles) {
+      const next = related(kind, title);
+      assert.ok(next.length, title);
+      assert.ok(
+        next.every((v) => v.title !== title || v.kind !== kind),
+        title,
+      );
+      assert.equal(new Set(next.map((v) => v.key)).size, next.length);
+      for (const tag of tagsFor(kind, title)) tags.add(tag);
+    }
+    for (const tag of tags) {
+      const state = profile([tag], false);
+      const first = recommend(type, state);
+      const second = recommend(type, state, null, 1);
+      assert.ok(first[0].tags.includes(tag), type + " / " + tag);
+      assert.equal(new Set([...first, ...second].map((v) => v.key)).size, first.length + second.length);
+    }
+  }
+  assert.ok(related("book", "Alice in Wonderland").some((v) => v.title === "小王子"));
+  assert.ok(related("book", "Alice in Wonderland").every((v) => v.title !== "爱丽丝梦游仙境"));
+  assert.deepEqual(related("book", "an unrecognized personal query"), []);
+});
+
+test("edition languages combine aliases without guessing from missing or malformed data", () => {
+  assert.deepEqual(editionLanguages(["eng; en-US", "fre", "fr_CA", "zh-Hant-TW", "chi"]), ["en", "fr", "zh"]);
+  assert.deepEqual(editionLanguages("de; en"), ["de", "en"]);
+  assert.deepEqual(editionLanguages([null, {}, "und", "mul", "zxx", "???", "an open book"]), []);
+  assert.deepEqual(editionLanguages(undefined), []);
+});
+
 test("suggestions offer one-edit corrections and category changes without reflecting URL parameters", () => {
   const corrected = suggest("film", "Interstellra")[0];
   assert.equal(corrected.title, "星际穿越");
@@ -375,11 +412,13 @@ dbTest(
       if (url.hostname === "openlibrary.org") return new Response("limited", { status: 429 });
       assert.equal(url.hostname, "archive.org");
       assert.equal(url.searchParams.get("q"), "mediatype:texts AND isbn:9780141439518");
+      assert.ok(url.searchParams.getAll("fl[]").includes("language"));
       const book = {
         title: "Pride and Prejudice",
         mediatype: "texts",
         identifier: "sample-edition",
         year: 2003,
+        language: ["eng", "en"],
         creator: ["Austen, Jane, 1775-1817", "Jones, Vivien, 1952-"],
         isbn: ["978-0-14-143951-8", "0141439513"],
       };
@@ -402,6 +441,7 @@ dbTest(
     assert.equal(data.items[0].author, "Jane Austen, Vivien Jones");
     assert.equal(data.items[0].url, "https://archive.org/details/sample-edition");
     assert.equal(data.items[0].year, "2003");
+    assert.equal(data.items[0].language, "en");
     assert.equal(data.sources.find((s) => s.source === "openlibrary").error, "HTTP 429");
     const cached = await search({ DB }, {}, q, false);
     assert.deepEqual(cached.items, data.items);
@@ -415,13 +455,20 @@ test("archive creator match respects inverted names and independent title filter
     return Response.json({
       response: {
         docs: [
-          { title: "Emma", creator: "Austen, Jane, 1775-1817", mediatype: "texts", identifier: "emma123" },
+          {
+            title: "Emma",
+            creator: "Austen, Jane, 1775-1817",
+            mediatype: "texts",
+            identifier: "emma123",
+            language: "fre",
+          },
           { title: "Emma", creator: "Other", mediatype: "texts", identifier: "unrelated" },
         ],
       },
     });
   });
   const data = await official(query("book", "简·奥斯汀")).archive();
+  assert.equal(data[0].language, "fr");
   assert.deepEqual(
     data.map((row) => row.author),
     ["Jane Austen"],
@@ -539,7 +586,6 @@ test("first recommendations make room for items outside hot and fresh sections",
 
 test("every editorial paper has an original reference without a live metadata request", async (t) => {
   t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected live request"));
-  const { picks } = await import("../web/picks.js");
   const urls = new Set();
   for (const title of picks.paper) {
     const jobs = official(query("paper", title));
