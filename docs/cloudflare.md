@@ -24,6 +24,10 @@ npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 
 构建时从 [Project Gutenberg 目录](https://www.gutenberg.org/ebooks/offline_catalogs.html)生成按词分片的书目。访问 `/health` 核对 `gutenberg_texts`。下载或解析失败时此值为零，其余目录仍可发布。静态分片由 ASSETS 提供，不计入 D1 的目录同步进度。手动刷新本地缓存时先移走 `.catalogs/pg_catalog.csv.gz`，下次构建会重新下载。
 
+`/health` 的 `software_catalog.packages` 和 `software_catalog.projects` 分别为软件目录的包数量和已关联的去重上游仓库数。两类静态目录的更新都需要重新构建。单条标识符或包记录返回 404 可表示该来源没有收录，限流和超时会单独报告，其他来源仍可使用。
+
+HTML 响应使用 `Cache-Control: no-transform` 减少代理自动插入脚本的情况。认证回调、专题预览仍使用 `no-store`，页面的脚本执行范围仍限同源。
+
 ## 首页推荐与搜索热榜
 
 首页从 `/discover` 的 `catalog_channels` 读取各分类可选的网盘，不轮询 `/health`。搜索失败或仅能使用云端目录时，提示显示在当次搜索结果中。

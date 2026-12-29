@@ -3,7 +3,7 @@ import { suggest } from "./suggest.js";
 import { t as tr, english as isEnglish, locale, count } from "./i18n.js";
 import { attributes } from "./attributes.js";
 import { updateSelection } from "./selection.js";
-import { compact, keywords } from "./query.js";
+import { compact, keywords, identifier } from "./query.js";
 import { channelNames } from "./picks.js";
 import { $, el, icon } from "./ui.js";
 import { bookmark, mark as refreshBookmark } from "./library-entry.js";
@@ -56,9 +56,16 @@ $("elsewhere").ontoggle = () => {
   const box = $("searchSites");
   box.replaceChildren();
   if (!$("elsewhere").open || !canSearchElsewhere()) return;
+  const id = identifier(started.q);
+  const repo = kind === "software" && /^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(started.q);
   for (const [name, url] of searchSites[kind]) {
-    const link = el("a", name);
-    link.href = url + encodeURIComponent(started.q);
+    const direct = name === "GitHub" && repo;
+    const link = el("a", direct ? tr("打开 GitHub 仓库") : name);
+    link.href = direct
+      ? "https://github.com/" + started.q
+      : name === "Open Library" && id?.type === "isbn"
+        ? "https://openlibrary.org/isbn/" + id.q
+        : url + encodeURIComponent(started.q);
     link.rel = "noopener noreferrer";
     link.target = "_blank";
     link.append(icon("open", 14));
@@ -68,6 +75,8 @@ $("elsewhere").ontoggle = () => {
 
 const providerNames = {
   arxiv: "arXiv",
+  doi: "DOI",
+  datacite: "DataCite",
   gutenberg: "Project Gutenberg",
   d1: "云端资源库",
   cloud: "云端目录",
@@ -89,7 +98,10 @@ const providerNames = {
   huggingface: "Hugging Face",
   modelscope: "ModelScope",
   systems: "系统官网",
+  packages: "软件包目录",
   "public:casks": "Homebrew 目录",
+  "public:formulae": "Homebrew 目录",
+  "public:projects": "代码仓库目录",
   "public:papers": "每日论文",
   "public:gutenberg": "古登堡计划",
   "public:downloads": "Hugging Face 热门",
@@ -235,6 +247,8 @@ function provider(n) {
 function sourceKey(v) {
   if (channelNames.has(v.type)) return channelNames.get(v.type);
   if (v.url.startsWith("https://www.gutenberg.org/")) return "Project Gutenberg";
+  if (v.url.startsWith("https://github.com/")) return "GitHub";
+  if (v.url.startsWith("https://formulae.brew.sh/")) return "Homebrew";
   if (v.url.startsWith("https://arxiv.org/")) return "arXiv";
   return v.sources.map(providerName).join(" / ");
 }
@@ -471,6 +485,7 @@ function syncOptions(select, values, label = formatLabel) {
   select.value = chosen;
 }
 function sourceError(error) {
+  if (error === "busy" || /HTTP 503/.test(error)) return tr("来源繁忙");
   if (/timeout|deadline exceeded/i.test(error)) return tr("超时");
   if (/HTTP (401|403)/.test(error)) return tr("访问受限");
   if (/HTTP 429/.test(error)) return tr("请求过于频繁");

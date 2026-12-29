@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from sync_catalogs import DEST, PUBLIC, SOURCES
 from books import build_books
+from packages import build_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = {
@@ -46,6 +47,10 @@ def build():
     data, channels, counts = {}, {}, {}
     titles = {k: {} for k in ("software", "paper", "model", "book")}
     for name in [*PUBLIC, *(repo.split("/")[0] for repo in SOURCES)]:
+        # Formulae are looked up in the static package shards, separate
+        # from the core D1 catalog and Worker startup payload.
+        if name == "formulae":
+            continue
         path = DEST / (name + ".jsonl")
         if not path.exists():
             continue
@@ -93,6 +98,8 @@ def build():
         ]
     public = ROOT / "web/generated"
     public.mkdir(exist_ok=True)
+    packages = build_packages(public)
+    print("Homebrew packages and upstream projects", packages)
     try:
         books = build_books(public)
         print("Gutenberg text catalog", books)
@@ -100,7 +107,7 @@ def build():
         books = 0
         print("Gutenberg bulk index unavailable; using core catalogs:", error, file=sys.stderr)
     blocks["media"] = []
-    payload = dict(books=books, feeds=feeds, hosts=hosts, public=PUBLIC, repos=SOURCES,
+    payload = dict(books=books, software=packages, feeds=feeds, hosts=hosts, public=PUBLIC, repos=SOURCES,
                    revision=revision, index=blocks, systems=systems,
                    channels={k: sorted(v) for k, v in channels.items()}, counts=counts)
     (output / "index.json").write_text(json.dumps(payload, ensure_ascii=False))

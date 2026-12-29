@@ -1237,6 +1237,10 @@ article {
   color: var(--blue);
   margin-left: 8px;
 }
+#account[aria-busy] {
+  cursor: progress;
+  border-color: var(--blue);
+}
 #account.signed {
   width: 36px;
   padding: 0;

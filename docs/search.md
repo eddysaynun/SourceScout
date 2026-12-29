@@ -12,10 +12,10 @@
 
 | 入口 | 处理方式 |
 | --- | --- |
-| 图书 | 通过 [Project Gutenberg 的公开元数据](https://www.gutenberg.org/ebooks/offline_catalogs.html)生成 512 个静态分片。每次最多按 4 个定位词读取书名和作者候选，支持中文双字和拉丁变音符号。另查询 Open Library 等来源。 |
-| 软件与模型 | 按输入匹配系统官网、GitHub 仓库与发布页、Homebrew、PyPI、npm、Hugging Face、ModelScope 和 Ollama。不同来源返回的信息和可用性不同。 |
-| 论文 | 识别 DOI、arXiv 编号和标题。结合 Crossref、OpenAlex 和 arXiv 等来源。arXiv API 使用共享 D1 租约串行访问，结束后继续保留冷却期，遵循 [API 使用条款](https://info.arxiv.org/help/api/tou.html)。 |
-| 影视与媒体 | 影视结合已有目录、公开分享和 Internet Archive。媒体分类只请求 Internet Archive、Wikimedia Commons、NASA 的元数据，不下载媒体文件。 |
+| 图书 | 通过 [Project Gutenberg 的公开元数据](https://www.gutenberg.org/ebooks/offline_catalogs.html)生成 512 个静态分片。每次最多按 4 个定位词读取书名和作者候选，支持中文双字和拉丁变音符号。另通过 Open Library 和 Internet Archive 检索书目。给出 ISBN 时核对版本，目录记录不保证可以直接阅读全文。 |
+| 软件与模型 | 按输入匹配系统官网、GitHub 仓库与发布页、Homebrew、PyPI、npm、Hugging Face、ModelScope 和 Ollama。使用 [Homebrew 公开元数据](https://formulae.brew.sh/docs/api/)构建 64 个静态分片，按包名、应用名或完整仓库名查询。即使实时接口暂时不可用，仍能提供部分项目的上游入口。 |
+| 论文 | 识别 DOI、arXiv 编号和标题。结合 Crossref、[DataCite](https://support.datacite.org/docs/api-get-doi)、OpenAlex 和 arXiv 等来源。Zenodo DOI 优先查询 DataCite，其他 DOI 优先查询 Crossref。注册机构返回 404 时才查询另一家。arXiv API 使用共享 D1 租约串行访问，结束后继续保留冷却期，遵循 [API 使用条款](https://info.arxiv.org/help/api/tou.html)。 |
+| 影视与媒体 | 影视结合已有目录、公开分享和 Internet Archive。媒体分类只请求 Internet Archive、Wikimedia Commons、NASA 的元数据，不下载媒体文件。Commons 先查[文件名前缀索引](https://www.mediawiki.org/wiki/API:Allimages)，没有合适结果时再查全文。上游繁忙或限流时跳过重试。 |
 | 粘贴分享地址 | [地址识别](../web/links.js)在浏览器运行。支持 Google Drive、OneDrive、Dropbox、Box、MEGA、MediaFire 和部分媒体页。原始分享地址不会当作搜索词发送。主动收藏或发起收藏后的登录续接可能暂存地址，保存时会写入私密草稿。 |
 | 前往其他站点搜索 | 展开后按当前分类生成原站入口，用户点击后才跳转。YouTube、Vimeo、SoundCloud 等没有提供站内实时索引。粘贴分享链接时隐藏这组入口。 |
 

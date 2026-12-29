@@ -403,6 +403,24 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(text.count("仅自己可见"), 2)
         self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
 
+    def test_direct_account_routes_and_lightweight_form(self):
+        p = self.visit("?lang=en#register", 390)
+        expect(p.locator("#modalTitle")).to_have_text("Create Account")
+        expect(p.locator(".credential:visible")).to_have_count(4)
+        self.assertFalse(p.evaluate("""performance.getEntriesByType("resource").some(r =>
+            ["/library.js","/editor.js","/library-store.js","/generated/auth.js"].includes(new URL(r.name).pathname))"""))
+        p.click(".authLinks button")
+        p.wait_for_url("**/?lang=en#login")
+        expect(p.locator(".credential:visible")).to_have_count(2)
+        p.keyboard.press("Escape")
+        p.wait_for_url("**/?lang=en")
+        expect(p.locator("#q")).to_be_visible()
+        p.goto(self.base + "/?lang=zh#login")
+        expect(p.locator("#modalTitle")).to_have_text("欢迎回来")
+        p.get_by_text("注册新账号").click()
+        p.wait_for_url("**/?lang=zh#register")
+        expect(p.locator(".credential:visible")).to_have_count(4)
+
     def test_minimal_account_form_and_recovery(self):
         p = self.visit(width=320)
         p.click("#account")
@@ -489,9 +507,7 @@ class LibraryTest(unittest.TestCase):
                 )
 
     def test_avatar_upload_crop_persist_replace_remove(self):
-        p = self.visit(width=320)
-        p.click("#account")
-        p.get_by_text("注册新账号").click()
+        p = self.visit("?lang=zh#register", 320)
         file = p.get_by_label("头像图片")
         file.set_input_files({"name": "invalid.png", "mimeType": "image/png", "buffer": b"not-a-png"})
         expect(p.locator(".cropNotice")).to_contain_text("无法读取")
@@ -510,6 +526,12 @@ class LibraryTest(unittest.TestCase):
         self.assertTrue(first.startswith("data:image/jpeg;base64,"))
         self.assertLessEqual(len(first), 46000)
         self.assertEqual(img.evaluate("async i => {await i.decode(); return i.naturalWidth}"), 192)
+        p.wait_for_url("**/?lang=zh#library")
+        expect(p.locator(".libraryLayout")).to_be_visible()
+        p.goto(self.base + "/?lang=zh#register")
+        p.wait_for_url("**/?lang=zh#library")
+        expect(p.locator(".libraryLayout")).to_be_visible()
+        expect(p.locator("#editor")).to_be_hidden()
         p.reload()
         expect(img).to_have_attribute("src", first)
         p.click("#account")

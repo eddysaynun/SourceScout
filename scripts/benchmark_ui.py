@@ -100,6 +100,50 @@ RUN = """expected => new Promise((resolve, reject) => {
 })"""
 
 
+def account_benchmark(browser, url, width, runs):
+    """Fresh profile each time. Time the first usable frame after a click or tap."""
+    mobile = width < 900
+    samples = []
+    for _ in range(runs):
+        page = browser.new_page(locale="zh-CN", viewport={"width": width, "height": 844},
+                                reduced_motion="reduce", is_mobile=mobile, has_touch=mobile)
+        session = page.context.new_cdp_session(page)
+        session.send("Network.enable")
+        session.send("Network.emulateNetworkConditions", {
+            "offline": False, "latency": 100, "downloadThroughput": 800000, "uploadThroughput": 400000})
+        page.route("**/api/auth/session", lambda route: route.fulfill(json={
+            "user": None, "config": {"url": url, "providers": ["email", "github", "google"]}}))
+        page.goto(url)
+        page.wait_for_selector("#account[title]")
+        if not mobile:
+            page.hover("#account")
+            page.wait_for_timeout(200)  # Fixed hover lead, excluded from click-to-form time.
+        page.evaluate("""() => {
+          const button = document.getElementById('account');
+          button.addEventListener('click', () => {
+            const start = performance.now();
+            window.openTime = new Promise((resolve, reject) => {
+              const check = () => {
+                const input = document.querySelector('#editor[open] input[type="email"]');
+                if (input?.offsetWidth && !input.disabled) resolve(performance.now() - start);
+                else if (performance.now() - start > 6000) reject(Error('Sign-in failed to open'));
+                else requestAnimationFrame(check);
+              };
+              requestAnimationFrame(check);
+            });
+          }, {once:true, capture:true});
+        }""")
+        if mobile:
+            page.tap("#account")
+        else:
+            page.click("#account")
+        page.wait_for_selector('#editor[open] input[type="email"]', timeout=6500)
+        samples.append(page.evaluate("window.openTime"))
+        page.close()
+    print(json.dumps(dict(width=width, runs=runs, latency_ms=100,
+                          hover_lead_ms=0 if mobile else 200, open_ms=round(median(samples), 1))), flush=True)
+
+
 def benchmark(args):
     serve = functools.partial(Site, directory=str(args.web))
     data = json.dumps(snapshot(args.rows, args.files), ensure_ascii=False)
@@ -109,6 +153,9 @@ def benchmark(args):
         browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
         try:
             for width in args.width:
+                if args.account:
+                    account_benchmark(browser, f"http://127.0.0.1:{server.server_port}/", width, args.runs)
+                    continue
                 page = browser.new_page(locale="zh-CN", viewport={"width": width, "height": 900})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
@@ -135,6 +182,7 @@ def benchmark(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--account", action="store_true", help="Measure cold account entry with 100 ms latency")
     parser.add_argument("--web", type=Path, default=ROOT / "web")
     parser.add_argument("--screens", type=Path)
     parser.add_argument("--rows", type=int, default=100)

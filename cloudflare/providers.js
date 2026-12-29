@@ -1,5 +1,6 @@
+import { packages } from "./packages.js";
 import { books } from "./books.js";
-import { media } from "./media.js";
+import { media, archiveBooks } from "./media.js";
 import { preprints } from "./arxiv.js";
 import { compatible, matchesTitle } from "./relevance.js";
 import { identifier, modelName, synonyms } from "../web/query.js";
@@ -150,6 +151,49 @@ function paper(q, title, doi) {
   return [id ? item(title, "https://arxiv.org/pdf/" + id, "pdf") : item(title, "https://doi.org/" + doi)];
 }
 
+// DataCite registers research data and software as well as publications.
+// Avoid adding latency to successful Crossref lookups. Query another registry
+// only when the first has no record for this exact DOI.
+async function byDOI(value) {
+  const doi = value.toLowerCase();
+  const resolve = (title, source, year) => [
+    {
+      ...item(title, "https://doi.org/" + value),
+      sources: [source],
+      id_match: true,
+      ...(Number.isInteger(year) && year > 0 && year < 3000 ? { year: String(year) } : {}),
+    },
+  ];
+  const registries = {
+    crossref: async () => {
+      const { message } = await readJSON("https://api.crossref.org/works/" + enc(value), {
+        signal: AbortSignal.timeout(4000),
+      });
+      const title = message?.title?.[0];
+      if (typeof title !== "string" || !title || message.DOI?.toLowerCase() !== doi) return [];
+      return resolve(title, "crossref", message.published?.["date-parts"]?.[0]?.[0]);
+    },
+    datacite: async () => {
+      const { data } = await readJSON(
+        "https://api.datacite.org/dois/" + value.split("/").map(enc).join("/"),
+        { signal: AbortSignal.timeout(3000) },
+      );
+      const title = data?.attributes?.titles?.[0]?.title;
+      if (typeof title !== "string" || !title || data.id?.toLowerCase() !== doi) return [];
+      return resolve(title, "datacite", data.attributes.publicationYear);
+    },
+  };
+  const [primary, secondary] = /^10\.5281\/zenodo\./.test(doi)
+    ? [registries.datacite, registries.crossref]
+    : [registries.crossref, registries.datacite];
+  try {
+    return await primary();
+  } catch (error) {
+    if (error.message !== "HTTP 404") throw error;
+    return secondary();
+  }
+}
+
 export function official(q, env = {}) {
   const id = identifier(q.q);
   const aliases = synonyms(q.kind, q.q);
@@ -177,6 +221,7 @@ export function official(q, env = {}) {
       if (os)
         return { systems: () => systems(q, os).catch(() => [item(os + " · 官方下载", catalog.systems[os])]) };
       return {
+        ...(catalog.software?.packages && env.ASSETS && { packages: () => packages(env.ASSETS, q) }),
         ...(/^[a-z0-9][a-z0-9._-]{0,80}$/i.test(q.q) && {
           pypi: async () => {
             const data = await readJSON("https://pypi.org/pypi/" + query + "/json");
@@ -244,6 +289,7 @@ export function official(q, env = {}) {
     case "book":
       if (id?.type === "isbn")
         return {
+          archive: () => archiveBooks(q, id.q),
           openlibrary: async () => {
             const key = "ISBN:" + id.q;
             const data = await readJSON(
@@ -251,10 +297,23 @@ export function official(q, env = {}) {
             );
             const book = data[key];
             if (!book?.title || !/^\/books\/OL\d+M$/.test(book.key)) return [];
-            return [{ ...item(book.title, "https://openlibrary.org" + book.key), id_match: true }];
+            return [
+              {
+                ...item(book.title, "https://openlibrary.org" + book.key),
+                id_match: true,
+                author: book.authors
+                  ?.slice(0, 2)
+                  .map((a) => a.name)
+                  .filter(Boolean)
+                  .join(", ")
+                  .slice(0, 150),
+                year: book.publish_date?.match(/\b(?:1[0-9]{3}|20[0-9]{2})\b/)?.[0],
+              },
+            ];
           },
         };
       return {
+        archive: () => archiveBooks(q),
         ...(catalog.books && env.ASSETS && { gutenberg: () => books(env.ASSETS, q) }),
         openlibrary: async () =>
           (
@@ -298,14 +357,7 @@ export function official(q, env = {}) {
       };
     case "paper":
       if (id?.type === "arxiv") return { arxiv: () => preprints(env.DB, q) };
-      if (id?.type === "doi")
-        return {
-          crossref: async () => {
-            const { message } = await readJSON("https://api.crossref.org/works/" + enc(id.q));
-            if (!message.title?.[0] || message.DOI?.toLowerCase() !== id.q.toLowerCase()) return [];
-            return [{ ...item(message.title[0], "https://doi.org/" + id.q), id_match: true }];
-          },
-        };
+      if (id?.type === "doi") return { doi: () => byDOI(id.q) };
       return {
         arxiv: () => preprints(env.DB, q),
         crossref: async () =>

@@ -8,15 +8,13 @@ import {
   editResource,
   collectBatch,
   publish,
-  button,
   anchor,
   external,
-  iconButton,
   topicURL,
   copy,
 } from "./editor.js";
 import { categories } from "./collection.js";
-export { account, finishLogin } from "./account.js";
+import { button, iconButton } from "./forms.js";
 
 const root = $("workspace");
 const localURL = (id) => "#library/" + id;
@@ -45,9 +43,6 @@ document.addEventListener("librarychange", update);
 document.addEventListener("accountchange", () => {
   if (location.hash.startsWith("#library")) update();
   else if (document.querySelector(".bookmark")) syncBookmarks();
-});
-window.addEventListener("hashchange", () => {
-  if ($("editor").open) $("editor").close();
 });
 
 function empty(title, detail, ...actions) {

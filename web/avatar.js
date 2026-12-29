@@ -1,6 +1,6 @@
 import { t as tr } from "./i18n.js";
 import { el, icon } from "./ui.js";
-import { button } from "./editor.js";
+import { button } from "./forms.js";
 
 const side = 192;
 const pendingKey = "sourcescout.pending-avatar";

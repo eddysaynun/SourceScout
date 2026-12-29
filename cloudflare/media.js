@@ -1,5 +1,5 @@
 import { item, readJSON } from "./common.js";
-import { compatible } from "./relevance.js";
+import { compatible, matchesTitle } from "./relevance.js";
 import { synonyms } from "../web/query.js";
 
 const simple = (v, max = 260) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
@@ -16,34 +16,79 @@ function result(title, url, type, author, date, extra = {}) {
   };
 }
 
-// External catalogs return metadata only. Always construct the outbound
-// page URL from a public object ID, never fetch a media or thumbnail URL.
-export function media(q) {
-  // Use one request per service. Prefer the original Latin query, then a
-  // visitor-supplied translation, then a curated bilingual equivalent.
+// Only query public metadata. Never fetch an attachment or a preview.
+// Give a supplied translation priority over the built-in equivalents.
+function catalogTerm(q) {
   const keyword =
     [q.q, ...(q.aliases || []), ...synonyms(q.kind, q.q)].find((text) => /^[A-Za-z]/.test(text)) || q.q;
-  const text = keyword
+  return keyword
     .normalize("NFKC")
     .replace(/[^\p{L}\p{N}\s.-]+/gu, " ")
     .trim();
+}
+
+async function archive(query, fields = []) {
+  const params = new URLSearchParams({ q: query, rows: "12", output: "json" });
+  for (const key of ["identifier", "title", "creator", "mediatype", "year", ...fields])
+    params.append("fl[]", key);
+  const r = await readJSON("https://archive.org/advancedsearch.php?" + params);
+  return r.response.docs.filter(
+    (d) =>
+      typeof d.identifier === "string" && /^[a-zA-Z0-9_][\w.-]{0,160}$/.test(d.identifier) && simple(d.title),
+  );
+}
+
+const list = (value) => (Array.isArray(value) ? value : [value]);
+export async function archiveBooks(q, isbn) {
+  const text = catalogTerm(q);
+  if (!text) return [];
+  const parts = text.match(/[\p{L}\p{N}]+/gu) || [];
+  const creator =
+    parts.length > 1 && parts.length <= 4
+      ? parts.map((word) => 'creator:"' + word + '"').join(" AND ")
+      : 'creator:"' + text + '"';
+  const term = isbn ? "isbn:" + isbn : '(title:"' + text + '" OR (' + creator + "))";
+  const rows = await archive("mediatype:texts AND " + term, isbn ? ["isbn"] : []);
+  const out = [];
+  for (const d of rows) {
+    if (d.mediatype !== "texts") continue;
+    // Keep author searches useful with "last name, first name, dates" records.
+    const authors = list(d.creator)
+      .map((name) =>
+        simple(name)
+          .replace(/,\s*(?:\d{3,4}|b\.|d\.).*$/, "")
+          .replace(/^([^,]+),\s*([^,]+)$/, "$2 $1"),
+      )
+      .filter(Boolean)
+      .slice(0, 2);
+    if (isbn) {
+      if (!list(d.isbn).some((value) => String(value).replace(/[-\s]/g, "").toUpperCase() === isbn)) continue;
+    } else if (!matchesTitle(q, d.title) && !authors.some((name) => matchesTitle(q, name + " " + d.title)))
+      continue;
+    out.push(
+      result(
+        d.title,
+        "https://archive.org/details/" + d.identifier,
+        "text",
+        authors.join(", "),
+        d.year,
+        isbn ? { id_match: true } : {},
+      ),
+    );
+  }
+  return out;
+}
+
+export function media(q) {
+  const text = catalogTerm(q);
   if (!text) return {};
   const sources = {
     archive: async () => {
       const type =
         q.kind === "film" ? "mediatype:movies" : "(mediatype:movies OR mediatype:audio OR mediatype:image)";
-      const params = new URLSearchParams({
-        q: 'title:("' + text + '") AND ' + type,
-        rows: "12",
-        output: "json",
-      });
-      for (const key of ["identifier", "title", "creator", "mediatype", "year"]) params.append("fl[]", key);
-      const r = await readJSON("https://archive.org/advancedsearch.php?" + params);
-      return r.response.docs
-        .filter(
-          (d) =>
-            /^[a-zA-Z0-9_][\w.-]{0,160}$/.test(d.identifier) && simple(d.title) && compatible(q, d.title),
-        )
+      const rows = await archive('title:("' + text + '") AND ' + type);
+      return rows
+        .filter((d) => compatible(q, d.title))
         .map((d) =>
           result(
             d.title,
@@ -55,34 +100,46 @@ export function media(q) {
         );
     },
     commons: async () => {
-      const params = new URLSearchParams({
-        action: "query",
-        format: "json",
-        formatversion: "2",
-        generator: "search",
-        gsrsearch: text,
-        gsrnamespace: "6",
-        gsrlimit: "12",
-        prop: "imageinfo",
-        iiprop: "mime|size",
+      // File names have their own prefix index. Use it before resorting to a
+      // full-text search. Do not retry a busy service or a rate-limit response.
+      const read = async (parts) => {
+        const params = new URLSearchParams({ action: "query", format: "json", formatversion: "2", ...parts });
+        const r = await readJSON("https://commons.wikimedia.org/w/api.php?" + params);
+        if (r.error) throw Error(/busy|maxlag|ratelimit/.test(r.error.code) ? "busy" : "Commons unavailable");
+        return r.query || {};
+      };
+      const valid = (p) => p.ns === 6 && p.title?.startsWith("File:") && compatible(q, p.title.slice(5));
+      const prefix = text[0].toUpperCase() + text.slice(1);
+      const resultSet = await read({
+        list: "allimages",
+        aiprefix: prefix,
+        aiprop: "size|mime",
+        ailimit: "12",
       });
-      const r = await readJSON("https://commons.wikimedia.org/w/api.php?" + params);
-      if (r.error) throw Error("Commons unavailable");
-      return (r.query?.pages || [])
-        .filter((p) => p.ns === 6 && p.title?.startsWith("File:") && compatible(q, p.title.slice(5)))
-        .sort((a, b) => a.index - b.index)
-        .map((p) => {
-          const info = p.imageinfo?.[0] || {};
-          const mime = info.mime?.split("/")[0];
-          const format = p.title.match(/\.([a-z0-9]{2,6})$/i)?.[1].toUpperCase();
-          const url =
-            "https://commons.wikimedia.org/wiki/" +
-            enc(p.title.replaceAll(" ", "_")).replace("File%3A", "File:");
-          return result(p.title.slice(5), url, medium[mime], "", "", {
-            format,
-            size_bytes: Number.isSafeInteger(info.size) ? info.size : undefined,
-          });
+      let entries = (resultSet.allimages || []).filter(valid);
+      if (!entries.length) {
+        const query = await read({
+          generator: "search",
+          gsrsearch: text,
+          gsrnamespace: "6",
+          gsrlimit: "12",
+          prop: "imageinfo",
+          iiprop: "mime|size",
         });
+        entries = (query.pages || []).filter(valid).sort((a, b) => a.index - b.index);
+      }
+      return entries.map((p) => {
+        const info = p.imageinfo?.[0] || p;
+        const mime = info.mime?.split("/")[0];
+        const format = p.title.match(/\.([a-z0-9]{2,6})$/i)?.[1].toUpperCase();
+        const url =
+          "https://commons.wikimedia.org/wiki/" +
+          enc(p.title.replaceAll(" ", "_")).replace("File%3A", "File:");
+        return result(p.title.slice(5), url, medium[mime], "", "", {
+          format,
+          size_bytes: Number.isSafeInteger(info.size) ? info.size : undefined,
+        });
+      });
     },
     nasa: async () => {
       const r = await readJSON(

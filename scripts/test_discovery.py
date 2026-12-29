@@ -192,6 +192,11 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual("software", self.posts[-1]["kind"])
         self.assertEqual("obsproject/obs-studio", self.posts[-1]["q"])
         self.assertNotIn(secret, json.dumps(self.posts))
+        p.click("#elsewhere summary")
+        expect(p.locator("#searchSites a").first).to_have_attribute("href","https://github.com/obsproject/obs-studio")
+        self.search(p, "9780141439518")
+        p.click("#elsewhere summary")
+        expect(p.locator("#searchSites a").first).to_have_attribute("href","https://openlibrary.org/isbn/9780141439518")
 
     def test_pins_interest_and_category_survive_reload(self):
         p = self.visit(320)

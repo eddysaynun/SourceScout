@@ -181,7 +181,7 @@ test("identifier providers validate metadata and keep the correct edition", asyn
   const books = await official(query("book", "9780141439518")).openlibrary();
   assert.equal(books[0].url, "https://openlibrary.org/books/OL123M");
   assert.equal(books[0].id_match, true);
-  const doi = (text) => official(query("paper", text)).crossref();
+  const doi = (text) => official(query("paper", text)).doi();
   assert.equal((await doi("10.1000/182"))[0].url, "https://doi.org/10.1000/182");
   assert.deepEqual(await doi("10.1000/183"), []);
   const models = await official(query("model", "千问 7B")).huggingface();

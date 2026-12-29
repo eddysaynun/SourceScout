@@ -81,27 +81,87 @@ window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
 
-export async function initAccount() {
-  $("account").onclick = async () => {
-    try {
-      await (await load()).account();
-    } catch (e) {
+// Load just the form and cropper on account intent. Fetch both dependencies
+// in parallel with their importer to avoid a waterfall on high-RTT connections.
+let accountModule;
+function loadAccount() {
+  accountModule ??= Promise.all([
+    import("./account.js"),
+    import("./avatar.js"),
+    import("./forms.js"),
+    loadStyles(),
+  ])
+    .then(([module]) => module)
+    .catch((error) => {
+      accountModule = null;
+      throw error;
+    });
+  return accountModule;
+}
+function clearAccountRoute() {
+  if (/^#(login|register)$/.test(location.hash))
+    history.replaceState(history.state, "", location.pathname + location.search);
+}
+let opening = 0;
+async function openAccount() {
+  const button = $("account");
+  const attempt = ++opening;
+  const busy = setTimeout(() => {
+    if (attempt === opening) button.setAttribute("aria-busy", "true");
+  }, 180);
+  try {
+    const [module] = await Promise.all([loadAccount(), getSession()]);
+    if (attempt !== opening || document.querySelector("dialog[open]")) return;
+    if (user && /^#(login|register)$/.test(location.hash)) {
+      location.hash = "#library";
+      return;
+    }
+    await module.account();
+  } catch (e) {
+    if (attempt === opening) {
+      clearAccountRoute();
       toast(e.message);
     }
+  } finally {
+    clearTimeout(busy);
+    if (attempt === opening) button.removeAttribute("aria-busy");
+  }
+}
+export async function initAccount() {
+  const button = $("account");
+  button.onclick = openAccount;
+  const warm = () => loadAccount().catch(() => {});
+  for (const event of ["pointerenter", "focus", "pointerdown"])
+    button.addEventListener(event, warm, { once: true, passive: true });
+  const openLink = () => {
+    if (/^#(login|register)$/.test(location.hash)) openAccount();
   };
+  $("editor").addEventListener("close", () => {
+    if ($("editor").open || !/^#(login|register)$/.test(location.hash)) return;
+    if (user) location.hash = "#library";
+    else clearAccountRoute();
+  });
+  window.addEventListener("hashchange", () => {
+    opening++;
+    button.removeAttribute("aria-busy");
+    if ($("editor").open) $("editor").close();
+    openLink();
+  });
   if (location.pathname === "/auth/callback") {
     const params = new URLSearchParams(location.search);
     history.replaceState(null, "", "/");
     try {
-      const lib = await load();
-      const item = await lib.finishLogin(params);
-      if (item?.topicId) await lib.copyTopic(item.topicId);
-      else if (item?.items) await lib.addResources(item.items);
-      else if (item) await lib.addResource(item);
+      const item = await (await loadAccount()).finishLogin(params);
+      if (item?.topicId) await (await load()).copyTopic(item.topicId);
+      else if (item?.items) await (await load()).addResources(item.items);
+      else if (item) await (await load()).addResource(item);
     } catch (e) {
       toast(e.message);
     }
-  } else getSession().catch(() => {});
+  } else {
+    getSession().catch(() => {});
+    openLink();
+  }
 }
 
 let timer;
@@ -127,7 +187,7 @@ export function toast(message, action, href) {
 }
 
 let styles;
-async function load() {
+function loadStyles() {
   if (!styles) {
     const css = el("link");
     css.rel = "stylesheet";
@@ -142,7 +202,10 @@ async function load() {
     });
     document.head.append(css);
   }
-  const [lib] = await Promise.all([import("./library.js"), styles]);
+  return styles;
+}
+async function load() {
+  const [lib] = await Promise.all([import("./library.js"), loadStyles()]);
   return lib;
 }
 

@@ -1,6 +1,6 @@
 # SourceScout
 
-[在线搜索](https://sourcescout.heyedwardchen.com/) · [服务状态](https://sourcescout.heyedwardchen.com/health) · [部署与运维](docs/cloudflare.md) · [网盘检测实测](docs/http-checks.md)
+[在线搜索](https://sourcescout.heyedwardchen.com/) · [登录](https://sourcescout.heyedwardchen.com/?lang=zh#login) · [注册](https://sourcescout.heyedwardchen.com/?lang=zh#register) · [服务状态](https://sourcescout.heyedwardchen.com/health) · [部署与运维](docs/cloudflare.md) · [网盘检测实测](docs/http-checks.md)
 
 用 SourceScout 搜索影视、图书、软件与操作系统、论文、AI 模型和多媒体素材，把找到的资料整理成自己的资源知识库。访客可以搜索和阅读公开专题，登录后可在不同设备上继续整理。
 

@@ -4,10 +4,21 @@ import { compact, synonyms, keywords, identifier } from "./query.js";
 import { looksLikeLink, sharedLink, linkProviders } from "./links.js";
 import { picks } from "./picks.js";
 
-export const titleFor = (kind, text) =>
-  english && /\p{Script=Han}/u.test(text)
-    ? synonyms(kind, text).find((n) => /^[a-z]/i.test(n)) || text
-    : text;
+// Feed decoration and ratings are not part of a title. Keep season numbers,
+// release years and meaningful qualifiers. Result details retain the original.
+export function titleFor(kind, text) {
+  const clean =
+    kind === "film"
+      ? text
+          .replace(/^(?:[\p{Extended_Pictographic}\uFE0F\u200D]+\s*)+/u, "")
+          .replace(/\s*[⭐★]\uFE0F?\s*\d+(?:\.\d+)?\s*$/u, "")
+          .replace(/\s*[\[【](?:WEB[- ]?(?:DL|4K)|(?:国|粤|双)语中字|更至\d+集|内封简繁)[\]】]/gi, "")
+          .trim() || text
+      : text;
+  return english && /\p{Script=Han}/u.test(clean)
+    ? synonyms(kind, clean).find((n) => /^[a-z]/i.test(n)) || clean
+    : clean;
+}
 
 const candidates = (kind, titles, boost = 0) =>
   titles.map((title) => ({

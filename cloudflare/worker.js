@@ -211,6 +211,10 @@ export default {
     const authURL = settings(env, new URL(req.url))?.url;
     const response = new Response(asset.body, asset);
     if (callback) response.headers.set("Cache-Control", "no-store");
+    // Leave the app's self-only script policy intact. Prevent automatic
+    // HTML rewriting from injecting third-party scripts the browser blocks.
+    if (response.headers.get("Content-Type")?.startsWith("text/html"))
+      response.headers.append("Cache-Control", "no-transform");
     response.headers.set(
       "Content-Security-Policy",
       "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: https://avatars.githubusercontent.com https://lh3.googleusercontent.com; connect-src 'self'" +

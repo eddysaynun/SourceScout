@@ -2,7 +2,7 @@ import { t as tr } from "./i18n.js";
 import { avatarPicker, pendingAvatar, deferAvatar } from "./avatar.js";
 import { $, el, icon } from "./ui.js";
 import { getSession, request, setUser, user, toast } from "./library-entry.js";
-import { modal, button, field } from "./editor.js";
+import { modal, button, field } from "./forms.js";
 
 const callback = location.origin + "/auth/callback";
 let client;
@@ -49,7 +49,9 @@ function rememberIntent(item) {
     ? "#topic/" + location.pathname.slice(3)
     : location.pathname.startsWith("/u/")
       ? "#shelf/" + location.pathname.slice(3)
-      : location.hash;
+      : /^#(login|register)$/.test(location.hash)
+        ? "#library"
+        : location.hash;
   sessionStorage.setItem(resumeKey, JSON.stringify({ hash, item, at: Date.now() }));
 }
 export async function finishLogin(params) {
@@ -164,7 +166,6 @@ export async function account(next, item, address = "") {
   let register = false;
   const email = credential(tr("邮箱"), "mail", "email", "email", 254);
   email.input.value = address;
-  email.input.autofocus = matchMedia("(pointer:fine)").matches;
   const name = credential(tr("昵称"), "person", "nickname", "text", 32);
   const avatar = avatarPicker(name.input);
   const password = credential(tr("密码"), "lock", "current-password", "password");
@@ -263,6 +264,8 @@ export async function account(next, item, address = "") {
   links.append(other);
   function switchMode(signup) {
     register = signup;
+    if (/^#(login|register)$/.test(location.hash))
+      history.replaceState(history.state, "", signup ? "#register" : "#login");
     forgot.hidden = signup;
     m.heading.textContent = signup ? tr("注册账号") : next ? tr("登录后继续收藏") : tr("欢迎回来");
     m.ok.textContent = signup ? tr("创建账号") : tr("登录");
@@ -277,9 +280,10 @@ export async function account(next, item, address = "") {
     password.input.name = password.input.autocomplete = signup ? "new-password" : "current-password";
     m.error.textContent = notice.textContent = "";
   }
-  switchMode(false);
   const enabled = config?.providers || [];
   const hasEmail = enabled.includes("email");
+  switchMode(hasEmail && location.hash === "#register");
+  if (hasEmail && matchMedia("(pointer:fine)").matches) (register ? name : email).input.autofocus = true;
   if (!enabled.length) {
     m.body.append(el("p", tr("本站尚未配置登录服务。")));
     m.foot.hidden = true;

@@ -54,6 +54,7 @@ export async function info(db, path) {
       checks: await usage(db),
       channels: catalog.feeds.length,
       gutenberg_texts: catalog.books,
+      software_catalog: catalog.software,
       catalog_channels: await catalogChannels(db),
     };
   if (path === "/quality") return getJob(db, "quality", {});
@@ -115,7 +116,7 @@ function summarize(q, items, sources, start, cached) {
     verified_groups: new Set(items.filter(checked).map((v) => norm(v.title))).size,
   };
 }
-const cacheKey = (q) => JSON.stringify([5, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
+const cacheKey = (q) => JSON.stringify([6, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
 export async function search(env, ctx, q, status, emit = () => {}, selection) {
   const start = Date.now(),
     db = env.DB,
@@ -173,8 +174,18 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
         items = ranked(q, await applyChecks(db, q, merge(raw)), await scores);
         stat.count = items.length;
         if (source === "pan:tg" && raw.length) ctx.waitUntil(saveResources(db, q.kind, raw));
-      } catch {
-        stat.error = "unavailable";
+      } catch (error) {
+        // Do not expose URLs, response text, stack traces or query strings.
+        const message = error?.message || "";
+        // Missing package, edition or DOI is a legitimate empty response.
+        const absent =
+          message === "HTTP 404" && ["github", "homebrew", "pypi", "doi", "openlibrary"].includes(source);
+        if (!absent)
+          stat.error = /^(?:HTTP [45]\d\d|busy)$/.test(message)
+            ? message
+            : error?.name === "TimeoutError"
+              ? "timeout"
+              : "unavailable";
       }
       stat.ms = Date.now() - begun;
       sources.push(stat);

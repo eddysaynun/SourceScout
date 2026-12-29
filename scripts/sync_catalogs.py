@@ -18,6 +18,7 @@ PUBLIC = {
     "papers": "https://huggingface.co/api/daily_papers?limit=100",
     "gutenberg": "https://www.gutenberg.org/browse/scores/top",
     "casks": "https://formulae.brew.sh/api/cask.json",
+    "formulae": "https://formulae.brew.sh/api/formula.json",
 }
 SOURCES = {
     "scenlinx/pan-resources": ["01_综合", "02_综艺", "03_动漫", "04_软件游戏", "05_纪录片",
@@ -103,7 +104,20 @@ def refresh(repo):
     return len(seen)
 
 
-def public_rows(source, text):
+def upstream(package):
+    """Extract only the repository identity, never use the binary download URL."""
+    for raw in [package.get("homepage"), package.get("url"),
+                package.get("urls", {}).get("stable", {}).get("url")]:
+        if not isinstance(raw, str):
+            continue
+        match = re.fullmatch(
+            r"https://github\.com/([\w-][\w.-]*/[\w-][\w.-]*)(?:/(?:archive|releases|tree)/.*|/?)",
+            raw, re.ASCII)
+        if match:
+            return match[1].removesuffix(".git")
+
+
+def public_rows(source, text, projects=None):
     if source == "gutenberg":
         for num, title in re.findall(r'href="/ebooks/([0-9]+)">([^<]+)', text):
             title = re.sub(r"\s+\([0-9]+\)$", "", html.unescape(title)).strip()
@@ -114,20 +128,27 @@ def public_rows(source, text):
             paper = v.get("paper", {})
             if paper.get("id") and v.get("title"):
                 yield "paper", v["title"], "https://arxiv.org/pdf/" + paper["id"]
-        elif source == "casks":
-            if not v.get("disabled") and not v.get("deprecated") and v.get("token"):
-                title = " ".join([v["token"], *v.get("name", [])])
-                yield "software", title, "https://formulae.brew.sh/cask/" + v["token"]
+        elif source in ("casks", "formulae"):
+            app = source == "casks"
+            token = v.get("token" if app else "name")
+            if not v.get("disabled") and not v.get("deprecated") and token:
+                title = " ".join([token, *v.get("name", [])]) if app else token
+                url = "https://formulae.brew.sh/" + ("cask/" if app else "formula/") + token
+                if projects is not None and (project := upstream(v)):
+                    projects[url] = project
+                yield "software", title, url
         elif v.get("id") and not v.get("private"):
             yield "model", v["id"], "https://huggingface.co/" + v["id"]
 
 
 def refresh_public(name):
     raw = fetch(PUBLIC[name], 40 << 20, monotonic() + 90)
-    rows = {}
-    for kind, title, url in public_rows(name, raw.decode()):
+    rows, projects = {}, {}
+    for kind, title, url in public_rows(name, raw.decode(), projects):
         if title and len(title) <= 420:
             rows[url] = dict(kind=kind, title=title, url=url)
+            if url in projects:
+                rows[url]["project"] = projects[url]
     if not rows:
         raise ValueError("empty public index")
     with tempfile.NamedTemporaryFile(dir=DEST, delete=False, mode="w", encoding="utf8") as out:

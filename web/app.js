@@ -403,7 +403,7 @@ function showHome(data) {
     ...fresh.map((v) => {
       const b = shortcut({ ...v, localized: true });
       b.append(el("span", titleFor(kind, v.title), "pickTitle"));
-      b.title = tr(channelNames.get(v.channel)) + " · " + v.title;
+      b.title = [tr(channelNames.get(v.channel)), titleFor(kind, v.title)].filter(Boolean).join(" · ");
       return b;
     }),
   );

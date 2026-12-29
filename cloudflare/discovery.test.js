@@ -10,7 +10,7 @@ import { media } from "./media.js";
 import { official } from "./providers.js";
 import { ranked } from "./relevance.js";
 import worker from "./worker.js";
-import { suggest } from "../web/suggest.js";
+import { suggest, titleFor } from "../web/suggest.js";
 import { sharedLink } from "../web/links.js";
 import { profile, recommend, related, tagsFor } from "../web/recommend.js";
 import { t, count } from "../web/i18n.js";
@@ -131,12 +131,12 @@ test("media adapters request metadata only and construct permanent catalog links
     if (url.hostname === "commons.wikimedia.org")
       return Response.json({
         query: {
-          pages: [
+          allimages: [
             {
               ns: 6,
               title: "File:Apollo 11 #1.png",
-              index: 1,
-              imageinfo: [{ mime: "image/png", size: 2000 }],
+              mime: "image/png",
+              size: 2000,
             },
             { ns: 0, title: "Home" },
           ],
@@ -336,4 +336,181 @@ test("suggestions offer one-edit corrections and category changes without reflec
   assert.equal(t("搜索"), "搜索");
   assert.equal(count(1, " 条资源"), "1 条资源");
   assert.equal(en["搜索"], "Search");
+});
+
+test("Commons uses the file name index first and stops on a busy response", async (t) => {
+  let busy = false;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    const params = new URL(raw).searchParams;
+    calls.push(params.get("list") || params.get("generator"));
+    if (busy) return Response.json({ error: { code: "cirrussearch-too-busy-error" } });
+    if (params.has("list")) {
+      assert.equal(params.get("aiprefix"), "Moon");
+      return Response.json({ query: { allimages: [] } });
+    }
+    return Response.json({
+      query: {
+        pages: [
+          { ns: 6, title: "File:Full Moon.png", index: 1, imageinfo: [{ mime: "image/png", size: 1234 }] },
+        ],
+      },
+    });
+  });
+  const source = media(query("media", "moon", ["commons"])).commons;
+  const hits = await source();
+  assert.equal(hits[0].size_bytes, 1234);
+  assert.equal(hits[0].media, "image");
+  assert.deepEqual(calls, ["allimages", "search"]);
+  busy = true;
+  await assert.rejects(source, /busy/);
+  assert.equal(calls.length, 3);
+});
+
+dbTest(
+  "ISBN lookup retains exact matching archive editions when Open Library is unavailable",
+  async (t, DB) => {
+    t.mock.method(globalThis, "fetch", async (raw) => {
+      const url = new URL(raw);
+      if (url.hostname === "openlibrary.org") return new Response("limited", { status: 429 });
+      assert.equal(url.hostname, "archive.org");
+      assert.equal(url.searchParams.get("q"), "mediatype:texts AND isbn:9780141439518");
+      const book = {
+        title: "Pride and Prejudice",
+        mediatype: "texts",
+        identifier: "sample-edition",
+        year: 2003,
+        creator: ["Austen, Jane, 1775-1817", "Jones, Vivien, 1952-"],
+        isbn: ["978-0-14-143951-8", "0141439513"],
+      };
+      return Response.json({
+        response: {
+          docs: [
+            book,
+            { ...book, identifier: "../fake" },
+            { ...book, identifier: "wrong", isbn: "9780140000000" },
+            { ...book, identifier: "noserial", isbn: undefined },
+            { ...book, identifier: "badkind", mediatype: "movies" },
+          ],
+        },
+      });
+    });
+    const q = query("book", "9780141439518");
+    const data = await search({ DB }, {}, q, false);
+    assert.equal(data.items.length, 1);
+    assert.equal(data.items[0].id_match, true);
+    assert.equal(data.items[0].author, "Jane Austen, Vivien Jones");
+    assert.equal(data.items[0].url, "https://archive.org/details/sample-edition");
+    assert.equal(data.items[0].year, "2003");
+    assert.equal(data.sources.find((s) => s.source === "openlibrary").error, "HTTP 429");
+    const cached = await search({ DB }, {}, q, false);
+    assert.deepEqual(cached.items, data.items);
+  },
+);
+
+test("archive creator match respects inverted names and independent title filters", async (t) => {
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    const url = new URL(raw);
+    assert.ok(url.searchParams.get("q").includes('creator:"Jane" AND creator:"Austen"'));
+    return Response.json({
+      response: {
+        docs: [
+          { title: "Emma", creator: "Austen, Jane, 1775-1817", mediatype: "texts", identifier: "emma123" },
+          { title: "Emma", creator: "Other", mediatype: "texts", identifier: "unrelated" },
+        ],
+      },
+    });
+  });
+  const data = await official(query("book", "简·奥斯汀")).archive();
+  assert.deepEqual(
+    data.map((row) => row.author),
+    ["Jane Austen"],
+  );
+});
+
+dbTest(
+  "local package metadata keeps canonical projects available and safe when live APIs fail",
+  async (t, DB) => {
+    const assets = {
+      fetch: async (raw) => {
+        const url = new URL(raw);
+        assert.match(url.pathname, /^\/generated\/packages\/\d+\.json$/);
+        return Response.json({
+          "obsproject/obs-studio": [
+            ["cask", "obs", "obsproject/obs-studio"],
+            ["invalid", "obs", "obsproject/obs-studio"],
+            ["formula", "../file", "obsproject/obs-studio"],
+            ["formula", "wrong", "other/repo"],
+          ],
+        });
+      },
+    };
+    t.mock.method(globalThis, "fetch", async () => {
+      throw Error("Do not leak request details");
+    });
+    const q = query("software", "OBSProject/OBS-Studio");
+    const data = await search({ DB, ASSETS: assets }, {}, q, false);
+    assert.equal(data.items[0].url, "https://github.com/obsproject/obs-studio");
+    assert.equal(data.items[0].id_match, true);
+    assert.equal(data.items[1].url, "https://formulae.brew.sh/cask/obs");
+    assert.equal(data.items.length, 2);
+    assert.equal(data.sources.find((s) => s.source === "github").error, "unavailable");
+    assert.doesNotMatch(JSON.stringify(data), /Do not leak/);
+  },
+);
+
+test("HTML transformation is disabled without weakening the self-only script policy", async () => {
+  const ASSETS = {
+    fetch: async () =>
+      new Response("<body></body>", {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "public, max-age=0, must-revalidate",
+        },
+      }),
+  };
+  for (const [path, prefix] of [
+    ["/", "public, max-age=0, must-revalidate"],
+    ["/auth/callback", "no-store"],
+  ]) {
+    const r = await worker.fetch(new Request("https://site.example" + path), { ASSETS });
+    assert.equal(r.headers.get("Cache-Control"), prefix + ", no-transform");
+    assert.match(r.headers.get("Content-Security-Policy"), /^default-src 'self';/);
+  }
+});
+
+test("DOI lookups use the matching registry and never retry throttled providers", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    const url = new URL(raw);
+    requests.push(url.hostname);
+    if (url.hostname === "api.crossref.org")
+      return new Response("", { status: raw.includes("limited") ? 429 : 404 });
+    const id = decodeURIComponent(url.pathname.slice("/dois/".length));
+    return Response.json({
+      data: {
+        id: id.includes("mismatch") ? "10.0000/wrong" : id.toUpperCase(),
+        attributes: {
+          titles: [{ title: "Open research data" }],
+          publicationYear: 2026,
+        },
+      },
+    });
+  });
+  const read = (id) => official(query("paper", id)).doi();
+  assert.equal((await read("10.5281/zenodo.12345"))[0].year, "2026");
+  assert.deepEqual(requests, ["api.datacite.org"]);
+  const hits = await read("10.1234/open");
+  assert.equal(hits[0].id_match, true);
+  assert.deepEqual(hits[0].sources, ["datacite"]);
+  assert.deepEqual(await read("10.1234/mismatch"), []);
+  await assert.rejects(() => read("10.1234/limited"), /HTTP 429/);
+  assert.equal(requests.at(-1), "api.crossref.org");
+});
+
+test("film discovery labels strip feed decorations but retain meaningful titles", () => {
+  assert.equal(titleFor("film", "🎬 片名 (2026) ⭐8.0"), "片名 (2026)");
+  assert.equal(titleFor("film", "片名 第二季 (2026) [WEB-4K] [国语中字] [更至4集]"), "片名 第二季 (2026)");
+  assert.equal(titleFor("film", "片名 [导演剪辑版]"), "片名 [导演剪辑版]");
+  assert.equal(titleFor("book", "📕 Reading"), "📕 Reading");
 });

@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 import sync_catalogs
 from books import bucket, partition, words
-from sync_catalogs import parse, public_rows
+from sync_catalogs import parse, public_rows, upstream
+from packages import SHARDS, add_package
 
 
 class CatalogTest(unittest.TestCase):
@@ -23,6 +24,23 @@ class CatalogTest(unittest.TestCase):
         for key in ("charlotte", "bronte", "jane", "eyre"):
             self.assertEqual([[12, "Jane Eyre", "Charlotte Brontë", "en"]], shards[bucket(key)][key])
         self.assertEqual([[16, "紅樓夢", "", "zh"]], shards[bucket("紅樓")]["紅樓"])
+
+    def test_public_package_index(self):
+        source = "https://github.com/owner/project/archive/refs/tags/v1.0.tar.gz"
+        self.assertEqual("owner/project", upstream({"urls":{"stable":{"url":source}}}))
+        for url in [source.replace("github.com", "github.com.example.org"),
+                    "https://github.com/owner/repo?secret=private", "https://x@github.com/name/repo",
+                    "https://github.com/name/repo/path/to/file", "http://github.com/name/repo"]:
+            self.assertIsNone(upstream({"url":url}))
+        projects = {}
+        rows = list(public_rows("formulae", '[{"name":"rg","homepage":"https://github.com/owner/project"}]', projects))
+        self.assertEqual(rows, [("software","rg","https://formulae.brew.sh/formula/rg")])
+        shards = [{} for _ in range(SHARDS)]
+        record = {"title":"rg", "url":rows[0][2], "project":projects[rows[0][2]]}
+        add_package(shards,"formula",record)
+        for key in ["rg","owner/project","project"]:
+            self.assertEqual(shards[bucket(key)%SHARDS][key],[["formula","rg","owner/project"]])
+        self.assertIsNone(add_package(shards,"formula",dict(record,url="https://bad.example/file")))
 
     def test_slow_catalog_keeps_previous(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(sync_catalogs, "DEST", Path(tmp)):

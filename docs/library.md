@@ -31,6 +31,8 @@ npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 
 ### 3. 账号和头像
 
+可以直达[登录](https://sourcescout.heyedwardchen.com/?lang=zh#login)或[注册](https://sourcescout.heyedwardchen.com/?lang=zh#register)，将 `lang=zh` 改为 `lang=en` 即为英文。访客关闭表单后回到搜索，已有会话时进入知识库。表单独立加载，打开时无需下载知识库编辑器和第三方身份 SDK。
+
 邮箱注册开启确认时，Supabase 返回未登录状态，页面显示验证提示和重发入口。关闭邮件自动确认不能保证投递。使用自定义 SMTP 或发信 Hook，并用可验证的收件地址实际验收。密码显隐和注册时两次密码比对在浏览器内完成，确认密码不提交。
 
 - GitHub 或 Google 登录时，Worker 只读取已校验身份中的受支持头像地址。自定义头像优先，移除后可恢复第三方头像。没有头像或加载失败时显示昵称首字。

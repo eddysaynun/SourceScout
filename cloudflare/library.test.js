@@ -281,7 +281,7 @@ test("callbacks use the site shell and only the configured Auth origin", async (
   const ASSETS = {
     fetch: async (req) => {
       assert.equal(req.url, origin + "/");
-      return new Response("site");
+      return new Response("site", { headers: { "Content-Type": "text/html; charset=utf-8" } });
     },
   };
   for (const env of [{}, config]) {
@@ -290,7 +290,7 @@ test("callbacks use the site shell and only the configured Auth origin", async (
       ASSETS,
     });
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.headers.get("Cache-Control"), "no-store, no-transform");
     assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
     const policy = response.headers.get("Content-Security-Policy");
     assert.ok(policy.endsWith("connect-src 'self'" + (env.SUPABASE_URL ? " " + config.SUPABASE_URL : "")));
@@ -347,7 +347,7 @@ dbTest("link previews use only a live publication and encode text in HTML and me
   const fetchPage = () => worker.fetch(new Request(origin + "/s/" + release.public_id), { DB, ASSETS });
   const view = await fetchPage();
   assert.equal(view.status, 200);
-  assert.equal(view.headers.get("Cache-Control"), "no-store");
+  assert.equal(view.headers.get("Cache-Control"), "no-store, no-transform");
   assert.match(view.headers.get("X-Robots-Tag"), /noindex/);
   const content = await view.text();
   assert.ok(content.includes("专题 &quot;A&quot; &amp; &lt;B&gt; $&"));
