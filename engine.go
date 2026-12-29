@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"slices"
 	"sort"
@@ -15,6 +17,7 @@ import (
 )
 
 type Query struct {
+	Async    bool     `json:"async,omitempty"`
 	Q        string   `json:"q"`
 	Kind     string   `json:"kind"`
 	Channel  string   `json:"channel,omitempty"`
@@ -37,10 +40,13 @@ type Check struct {
 	Files     []File `json:"files,omitempty"`
 }
 type Item struct {
-	URL     string   `json:"url"`
-	Title   string   `json:"title"`
-	Type    string   `json:"type"`
-	Sources []string `json:"sources"`
+	LocalOnly bool     `json:"local_only,omitempty"`
+	CheckedAt int64    `json:"checked_at,omitempty"`
+	ExpiresAt int64    `json:"expires_at,omitempty"`
+	URL       string   `json:"url"`
+	Title     string   `json:"title"`
+	Type      string   `json:"type"`
+	Sources   []string `json:"sources"`
 	Check
 	SHA     string   `json:"reported_sha256,omitempty"`
 	Mirrors []string `json:"possible_mirrors,omitempty"`
@@ -53,6 +59,8 @@ type Stat struct {
 	Error string `json:"error,omitempty"`
 }
 type Result struct {
+	Cached       bool      `json:"cached,omitempty"`
+	Pending      int       `json:"pending"`
 	Query        Query     `json:"query"`
 	At           time.Time `json:"at"`
 	MS           int64     `json:"ms"`
@@ -68,6 +76,7 @@ type Result struct {
 }
 type fetcher func(context.Context, Query) ([]Item, error)
 type Engine struct {
+	db       *store
 	client   *http.Client
 	pan      string
 	known    []Item
@@ -184,6 +193,9 @@ func (e *Engine) providers(q Query) map[string]fetcher {
 	}
 	types := q.panTypes()
 	if len(types) > 0 {
+		if e.db != nil && !q.IncludeKnown {
+			p["local"] = e.db.local
+		}
 		for name, records := range e.catalogs[q.Kind] {
 			p[name] = catalogSearch(records)
 		}
@@ -216,6 +228,10 @@ func merge(in []Item) []Item {
 		}
 		key, code := driveIdentity(v)
 		if i, ok := seen[key]; ok {
+			if out[i].LocalOnly && !v.LocalOnly {
+				out[i].Title = v.Title
+				out[i].LocalOnly = false
+			}
 			if code {
 				if _, has := driveIdentity(out[i]); !has {
 					out[i].URL = v.URL
@@ -246,6 +262,14 @@ func (e *Engine) search(ctx context.Context, q Query, providers map[string]fetch
 func (e *Engine) run(ctx context.Context, q Query, providers map[string]fetcher, emit emitEvent) Result {
 	start := time.Now()
 	r := Result{Query: q, At: start.UTC()}
+	persist := e.db != nil && !q.IncludeKnown
+	if persist {
+		if cached, err := e.db.snapshot(q, false); err == nil {
+			return e.cachedResult(ctx, cached, start, emit)
+		} else if err != sql.ErrNoRows {
+			log.Print("read snapshot: ", err)
+		}
+	}
 	type batch struct {
 		stat Stat
 		list []Item
@@ -260,7 +284,11 @@ func (e *Engine) run(ctx context.Context, q Query, providers map[string]fetcher,
 			}
 			c, cancel := context.WithTimeout(ctx, d)
 			defer cancel()
-			rows, err := fn(c, q)
+			lookup := q
+			if persist && q.Kind == "model" && (name == "ollama" || name == "huggingface" || name == "modelscope") {
+				lookup.Verify = false
+			}
+			rows, err := fn(c, lookup)
 			s := Stat{Name: name, MS: time.Since(t).Milliseconds(), Count: len(rows)}
 			if err != nil {
 				s.Error = err.Error()
@@ -276,6 +304,12 @@ func (e *Engine) run(ctx context.Context, q Query, providers map[string]fetcher,
 		b := <-results
 		r.Stats = append(r.Stats, b.stat)
 		all = append(all, b.list...)
+		if persist && q.Verify && b.stat.Name == "local" {
+			preview := Result{Query: q, Items: slices.Clone(b.list)}
+			if err := e.db.apply(&preview); err == nil {
+				b.list = preview.Items
+			}
+		}
 		emit("source", struct {
 			Stat  Stat   `json:"stat"`
 			Items []Item `json:"items"`
@@ -297,6 +331,13 @@ func (e *Engine) run(ctx context.Context, q Query, providers map[string]fetcher,
 	})
 	r.Unique = len(r.Items)
 	r.DiscoveryMS = time.Since(start).Milliseconds()
+	if persist && ctx.Err() == nil {
+		if err := e.db.save(r); err == nil {
+			return e.cachedResult(ctx, r, start, emit)
+		} else {
+			log.Print("save snapshot: ", err)
+		}
+	}
 	if q.Verify {
 		e.verify(ctx, q, r.Items, emit)
 	}
@@ -338,7 +379,7 @@ func rank(r *Result) {
 	sort.SliceStable(r.Items, func(i, j int) bool { return r.Items[i].score > r.Items[j].score })
 	for i := range r.Items {
 		v := &r.Items[i]
-		if !referenceOnly(*v) {
+		if !v.LocalOnly && !referenceOnly(*v) {
 			r.LiveURLs++
 		}
 		if k := fingerprint(r.Query.Kind, *v); k != "" {
@@ -356,7 +397,7 @@ func rank(r *Result) {
 		r.Groups++
 		if v.score >= 8 {
 			r.Verified++
-			if !referenceOnly(*v) {
+			if !v.LocalOnly && !referenceOnly(*v) {
 				r.LiveVerified++
 			}
 		}
@@ -368,7 +409,11 @@ func (e *Engine) routes() http.Handler {
 	serveUI(mux)
 	catalogChannels := e.catalogs.channels()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, map[string]any{"ok": true, "pansou_configured": e.pan != "", "catalog_channels": catalogChannels, "reference_count": len(e.known)})
+		var queue map[string]int
+		if e.db != nil {
+			queue, _ = e.db.counts()
+		}
+		respond(w, map[string]any{"ok": true, "database": queue, "pansou_configured": e.pan != "", "catalog_channels": catalogChannels, "reference_count": len(e.known)})
 	})
 	searchHandler := func(w http.ResponseWriter, r *http.Request) {
 		// Browser-facing loopback service: accept JSON only. No CORS.
@@ -386,6 +431,26 @@ func (e *Engine) routes() http.Handler {
 		q.Q = strings.TrimSpace(q.Q)
 		if err := q.validate(); err != nil {
 			http.Error(w, err.Error(), 400)
+			return
+		}
+		if r.URL.Path == "/search/status" {
+			if e.db == nil || q.IncludeKnown {
+				http.Error(w, "not cached", 404)
+				return
+			}
+			snap, err := e.db.snapshot(q, true)
+			if err != nil {
+				http.Error(w, "not cached", 404)
+				return
+			}
+			if q.Verify {
+				if err = e.db.apply(&snap); err != nil {
+					http.Error(w, "database unavailable", 503)
+					return
+				}
+			}
+			rank(&snap)
+			respond(w, snap)
 			return
 		}
 		providers := e.providers(q)
@@ -408,11 +473,13 @@ func (e *Engine) routes() http.Handler {
 		}
 		respond(w, e.search(ctx, q, providers))
 	}
+	mux.HandleFunc("POST /search/status", searchHandler)
 	mux.HandleFunc("POST /search", searchHandler)
 	mux.HandleFunc("POST /search/stream", searchHandler)
 	return mux
 }
 func respond(w http.ResponseWriter, v any) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
 }

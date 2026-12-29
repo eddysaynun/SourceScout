@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ func main() {
 	known := flag.String("reference", "", "optional known Quark links JSON")
 	python := flag.String("python", "python3", "Playwright Python executable")
 	index := flag.String("catalogs", ".catalogs", "local share index directory, empty disables")
+	dbPath := flag.String("db", ".data/sourcescout.sqlite", "local SQLite database, empty disables")
 	flag.Parse()
 	e := &Engine{client: &http.Client{Timeout: 16 * time.Second}, pan: strings.TrimRight(*pan, "/"), browser: make(chan struct{}, 1), slots: make(chan struct{}, 8), python: *python}
 	catalogs, err := loadCatalogs(*index)
@@ -45,6 +47,14 @@ func main() {
 				e.known = append(e.known, item(doc.Title, quark+id, "quark", "unchecked"))
 			}
 		}
+	}
+	if *dbPath != "" {
+		e.db, err = openStore(*dbPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go e.runWorker(context.Background(), browserLane)
+		go e.runWorker(context.Background(), httpLane)
 	}
 	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", *port), Handler: e.routes(), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 45 * time.Second}
 	log.Print("listening on ", srv.Addr)

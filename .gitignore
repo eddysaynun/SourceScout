@@ -11,3 +11,10 @@ testdata/reference.json
 
 # Generated public catalog metadata and share URLs
 .catalogs/
+
+# Local search data and verification evidence
+.data/
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm

@@ -32,6 +32,11 @@ class Fixture(SimpleHTTPRequestHandler):
 
         self.server.query = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200)
+        if self.path == "/search/status":
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(self.server.final).encode())
+            return
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         candidates = [
@@ -42,6 +47,14 @@ class Fixture(SimpleHTTPRequestHandler):
         stat = dict(source="pan:tg", count=3)
         send("start", ["pan:tg"])
         send("source", dict(stat=stat, items=candidates))
+        if self.server.query["q"] == "Queued":
+            for item in candidates:
+                item.update(reason="queued")
+            self.server.final = dict(items=[dict(v, state="file_match", reason="", checked_at=1700000000)
+                                           for v in candidates], pending=0, verified_groups=3)
+            send("done", dict(items=candidates, sources=[stat], cached=True, pending=3,
+                              ms=3, verified_groups=0))
+            return
         if not self.server.check.wait(10):
             return
         candidates[0].update(state="expired")
@@ -92,6 +105,20 @@ class WebTest(unittest.TestCase):
             expect(rows).to_contain_text("已失效")
             page.select_option("#statusFilter", "pass")
             expect(rows).to_contain_text("文件匹配")
+            self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+            page.fill("#q", "Queued")
+            page.click(".submit")
+            expect(page.locator("#progress")).to_contain_text("3 条后台检测中")
+            expect(page.locator("#progress")).to_contain_text("缓存命中")
+            self.assertTrue(server.query["async"])
+            expect(rows).to_have_count(0)
+            page.select_option("#statusFilter", "unchecked")
+            expect(rows).to_have_count(3)
+            page.select_option("#statusFilter", "pass")
+            expect(page.locator("#progress")).to_contain_text("3 组通过检测")
+            expect(rows).to_have_count(3)
+            rows.first.locator(".title").click()
+            expect(rows.first).to_contain_text("上次检测")
             self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
             browser.close()
 

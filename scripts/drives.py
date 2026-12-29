@@ -218,7 +218,7 @@ async def main(jobs):
         raise ValueError("too many checks")
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
-        limiter = asyncio.Semaphore(4)
+        limiter = asyncio.Semaphore(6)
 
         async def publish(job):
             async with limiter:

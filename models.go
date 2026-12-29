@@ -181,30 +181,36 @@ func (e *Engine) ollama(ctx context.Context, q Query) ([]Item, error) {
 				return
 			}
 			_, tag, _ := strings.Cut(items[i].Title, ":")
-			var manifest struct {
-				Layers []struct {
-					MediaType, From string
-					Size            int64
-				}
-			}
-			if e.read(ctx, "https://registry.ollama.ai/v2/library/"+family+"/manifests/"+tag, nil, &manifest) != nil {
-				return
-			}
-			for _, layer := range manifest.Layers {
-				if layer.Size <= 0 || (layer.MediaType != "application/vnd.ollama.image.model" && layer.MediaType != "application/vnd.ollama.image.projector") {
-					continue
-				}
-				if layer.MediaType == "application/vnd.ollama.image.model" {
-					items[i].State = "manifest"
-				}
-				name := layer.From
-				if name == "" {
-					name = strings.TrimPrefix(layer.MediaType, "application/vnd.ollama.image.")
-				}
-				items[i].Files = append(items[i].Files, File{Name: name, Size: fmt.Sprint(layer.Size)})
-			}
+			items[i].Check = e.ollamaManifest(ctx, family, tag)
 		}()
 	}
 	wg.Wait()
 	return items, nil
+}
+
+func (e *Engine) ollamaManifest(ctx context.Context, family, tag string) Check {
+	c := Check{State: "metadata"}
+	var manifest struct {
+		Layers []struct {
+			MediaType, From string
+			Size            int64
+		}
+	}
+	if e.read(ctx, "https://registry.ollama.ai/v2/library/"+family+"/manifests/"+tag, nil, &manifest) != nil {
+		return c
+	}
+	for _, layer := range manifest.Layers {
+		if layer.Size <= 0 || (layer.MediaType != "application/vnd.ollama.image.model" && layer.MediaType != "application/vnd.ollama.image.projector") {
+			continue
+		}
+		if layer.MediaType == "application/vnd.ollama.image.model" {
+			c.State = "manifest"
+		}
+		name := layer.From
+		if name == "" {
+			name = strings.TrimPrefix(layer.MediaType, "application/vnd.ollama.image.")
+		}
+		c.Files = append(c.Files, File{Name: name, Size: fmt.Sprint(layer.Size)})
+	}
+	return c
 }

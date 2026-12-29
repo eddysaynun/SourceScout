@@ -59,6 +59,7 @@ const suggestedAliases = {
   "obsproject/obs-studio": "obs",
 };
 const providerNames = {
+  local: "本地资源库",
   "web:dizhu": "网页搜索",
   "pan:tg": "公开频道",
   "pan:plugin": "网盘插件",
@@ -124,6 +125,7 @@ const detailText = {
   locked: "需要登录、提取码或额外访问权限。",
 };
 const reasons = {
+  queued: "后台检测中，完成后自动更新。",
   "partial directory": "只检查了部分目录。",
   limit: "每次最多检测 32 个分享，单个平台最多 16 个。",
   "share blocked": "网盘明确提示该分享内容无法访问。",
@@ -141,6 +143,7 @@ const reasons = {
 };
 let kind = "film",
   current = null,
+  watching = null,
   rows = new Map(),
   stats = new Map(),
   started,
@@ -212,6 +215,7 @@ function flagOptions() {
 }
 $("settings").oninput = flagOptions;
 function reset() {
+  watching?.abort();
   if (current) current.abort();
   current = null;
   rows.clear();
@@ -361,6 +365,7 @@ function statusGroup(state) {
   return status[state]?.[1] === "pass" ? "pass" : state;
 }
 function row(v, article, { size, formats }, [label, tone]) {
+  if (v.reason === "queued") label = "待检测";
   const format = formats[0] === "未知格式" ? "—" : formats.join(" / ");
   const line = el("div", "", "line"),
     title = el("button", "", "title"),
@@ -394,6 +399,8 @@ function row(v, article, { size, formats }, [label, tone]) {
   detail.append(el("p", "来源　" + evidence));
   const reason = reasons[v.reason] || detailText[v.state];
   if (reason) detail.append(el("p", reason));
+  if (v.checked_at)
+    detail.append(el("p", "上次检测　" + new Date(v.checked_at * 1000).toLocaleString("zh-CN")));
   if (v.folder) detail.append(el("p", v.folder));
   if (v.files?.length) {
     const list = el("ul");
@@ -489,6 +496,10 @@ function render() {
       group = statusGroup(v.state);
     const hiddenByDefault = group === "expired" || group === "blocked";
     if (hiddenByDefault) unavailable++;
+    if (v.reason === "queued" && !state) {
+      pending++;
+      continue;
+    }
     sources.add(origin);
     for (const f of d.formats) formats.add(f);
     if (
@@ -515,7 +526,7 @@ function render() {
   const filtered = filters.some((f) => f.value);
   for (const f of filters) f.classList.toggle("picked", !!f.value);
   const finished = rows.size - pending;
-  $("filters").hidden = !finished && !filtered;
+  $("filters").hidden = !finished && !filtered && (!pending || !!current);
   if (current) {
     const waiting = [...stats.values()].some((s) => !s);
     const phase = waiting ? "搜索中…" : pending ? "正在检测…" : "正在整理…";
@@ -534,11 +545,13 @@ function render() {
       : "正在查找匹配的资源…"
     : message
       ? ""
-      : !filtered && unavailable && unavailable === finished
-        ? "已检测的链接均已失效或被屏蔽，可在状态筛选中查看。"
-        : filtered
-          ? "没有符合筛选条件的结果。"
-          : "没有匹配的资源，试试其他关键词或类别。";
+      : pending && !filtered
+        ? "正在后台检测，可在状态筛选中查看待检测链接。"
+        : !filtered && unavailable && unavailable === finished
+          ? "已检测的链接均已失效或被屏蔽，可在状态筛选中查看。"
+          : filtered
+            ? "没有符合筛选条件的结果。"
+            : "没有匹配的资源，试试其他关键词或类别。";
   $("stop").hidden = !current;
   $("error").hidden = !message;
   $("error").textContent = message;
@@ -571,6 +584,68 @@ $("stop").onclick = () => {
   render();
 };
 let nextRender;
+function showSnapshot(data, first) {
+  // Keep expanded rows and keyboard focus when an unrelated check finishes.
+  rows = new Map(
+    data.items.map((v) => {
+      const prev = rows.get(v.url);
+      return [
+        v.url,
+        prev &&
+        !first &&
+        prev.checked_at === v.checked_at &&
+        prev.state === v.state &&
+        JSON.stringify(prev.possible_mirrors) === JSON.stringify(v.possible_mirrors)
+          ? prev
+          : v,
+      ];
+    }),
+  );
+  const summary = [];
+  const listed = data.items.filter((v) => v.state === "listed" || v.state === "share_open").length;
+  if (started.verify && data.verified_groups) summary.push(data.verified_groups + " 组通过检测");
+  if (listed) summary.push(listed + " 个目录可读");
+  const unchecked = data.items.filter((v) => v.state === "unchecked").length;
+  if (data.pending) summary.push(data.pending + " 条后台检测中");
+  else if (started.verify && unchecked) summary.push(unchecked + " 条未检测");
+  if (!summary.length) summary.push("搜索完成");
+  if (first && data.cached) summary.push("缓存命中");
+  if (first) summary.push(data.ms < 100 ? "不到 0.1 秒" : (data.ms / 1000).toFixed(1) + " 秒");
+  $("progress").textContent = summary.join(" · ");
+}
+
+function watchChecks(request) {
+  const controller = new AbortController();
+  watching = controller;
+  const { signal } = controller;
+  let failures = 0;
+  async function poll() {
+    if (signal.aborted) return;
+    try {
+      const response = await fetch("/search/status", {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      });
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      if (signal.aborted) return;
+      failures = 0;
+      showSnapshot(data, false);
+      render();
+      if (!data.pending) return;
+    } catch {
+      if (signal.aborted) return;
+      if (++failures >= 3) {
+        $("progress").textContent = "进度更新中断，请重新搜索";
+        return;
+      }
+    }
+    setTimeout(poll, 3000);
+  }
+  setTimeout(poll, 1800);
+}
 function receive(type, data) {
   if (type === "start") stats = new Map(data.map((name) => [name, null]));
   if (type === "source") {
@@ -578,22 +653,14 @@ function receive(type, data) {
     for (const item of data.items || []) {
       const prev = rows.get(item.url);
       if (prev) item.sources = [...new Set([...prev.sources, ...item.sources])];
-      rows.set(item.url, item);
+      rows.set(item.url, prev?.checked_at && !item.checked_at ? { ...prev, sources: item.sources } : item);
     }
   }
   if (type === "checked") rows.set(data.url, data);
   if (type === "done") {
-    rows = new Map(data.items.map((v) => [v.url, v]));
     current = null;
-    const summary = [];
-    const listed = data.items.filter((v) => v.state === "listed" || v.state === "share_open").length;
-    if (started.verify && data.verified_groups) summary.push(data.verified_groups + " 组通过检测");
-    if (listed) summary.push(listed + " 个目录可读");
-    const unchecked = data.items.filter((v) => v.state === "unchecked").length;
-    if (started.verify && unchecked) summary.push(unchecked + " 条未检测");
-    if (!summary.length) summary.push("搜索完成");
-    summary.push(data.ms < 100 ? "不到 0.1 秒" : (data.ms / 1000).toFixed(1) + " 秒");
-    $("progress").textContent = summary.join(" · ");
+    showSnapshot(data, true);
+    if (data.pending) watchChecks(started);
     if (!rows.size && data.sources.some((s) => s.error)) {
       message = data.sources.every((s) => s.error)
         ? "所有来源查询失败，请稍后重试。"
@@ -669,6 +736,7 @@ $("form").onsubmit = async (ev) => {
     $("q").reportValidity();
     return;
   }
+  watching?.abort();
   current?.abort();
   const controller = new AbortController();
   current = controller;
@@ -678,6 +746,7 @@ $("form").onsubmit = async (ev) => {
     channels: requested,
     aliases,
     verify: $("check").checked,
+    async: true,
   };
   rows.clear();
   stats.clear();
