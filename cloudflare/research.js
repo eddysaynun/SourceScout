@@ -48,18 +48,16 @@ function exact(doi, title, source, metadata) {
 
 // A different DOI in an otherwise valid response is not an exact match.
 // Only try another registry when the first one has no record for this DOI.
-async function byDOI(doi) {
+async function byDOI(doi, signal = AbortSignal.timeout(4500)) {
   const registries = {
     crossref: async () => {
-      const { message } = await readJSON("https://api.crossref.org/works/" + enc(doi), {
-        signal: AbortSignal.timeout(4500),
-      });
+      const { message } = await readJSON("https://api.crossref.org/works/" + enc(doi), { signal });
       if (message?.DOI?.toLowerCase() !== doi) return [];
       return exact(doi, message.title?.[0], "crossref", crossrefCredit(message));
     },
     datacite: async () => {
       const { data } = await readJSON("https://api.datacite.org/dois/" + doi.split("/").map(enc).join("/"), {
-        signal: AbortSignal.timeout(4500),
+        signal,
       });
       if (data?.id?.toLowerCase() !== doi || !data.attributes) return [];
       const v = data.attributes;
@@ -77,13 +75,45 @@ async function byDOI(doi) {
   }
 }
 
-async function zenodo(doi, id) {
+async function zenodo(doi, id, signal) {
   // Read only the record's public metadata, never its files. A concept DOI
   // and a particular deposited version are different research objects.
-  const row = await readJSON("https://zenodo.org/api/records/" + id, { signal: AbortSignal.timeout(4000) });
+  const row = await readJSON("https://zenodo.org/api/records/" + id, { signal });
   const v = row?.metadata;
   if (String(row?.id) !== id || !v || (row.doi || v.doi)?.toLowerCase() !== doi) return [];
   return exact(doi, v.title, "zenodo", credit(v.creators?.[0], Number(v.publication_date?.slice(0, 4))));
+}
+
+// Both services resolve the same record. Give the registry a head start,
+// ask the publisher only if necessary and cancel work after a verified hit.
+async function deposit(doi, id) {
+  const controller = new AbortController();
+  const deadline = setTimeout(
+    () => controller.abort(new DOMException("DOI lookup timed out", "TimeoutError")),
+    5000,
+  );
+  let timer;
+  try {
+    const registry = byDOI(doi, controller.signal);
+    const publisher = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(zenodo(doi, id, controller.signal)), 800);
+    });
+    const requireMatch = async (task) => {
+      const records = await task;
+      if (!records.length) throw Error("HTTP 404");
+      return records;
+    };
+    return await Promise.any([registry, publisher].map(requireMatch));
+  } catch (error) {
+    if (!(error instanceof AggregateError)) throw error;
+    const failure = error.errors.find((e) => e.message !== "HTTP 404");
+    if (failure) throw failure;
+    return [];
+  } finally {
+    clearTimeout(deadline);
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 export function research(q, db) {
@@ -92,7 +122,7 @@ export function research(q, db) {
   if (id?.type === "doi") {
     const doi = id.q.toLowerCase();
     const record = doi.match(/^10\.5281\/zenodo\.([1-9]\d{0,14})$/)?.[1];
-    return { doi: () => byDOI(doi), ...(record && { zenodo: () => zenodo(doi, record) }) };
+    return { doi: () => (record ? deposit(doi, record) : byDOI(doi)) };
   }
   const aliases = synonyms("paper", q.q);
   const title = aliases[0] || q.q;

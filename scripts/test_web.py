@@ -4,12 +4,9 @@ import os
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler
-from pathlib import Path
 
-from benchmark_ui import BrowserServer
+from benchmark_ui import BrowserServer, WEB
 from playwright.sync_api import expect, sync_playwright
-
-WEB = Path(__file__).resolve().parents[1] / "web"
 
 
 class Fixture(SimpleHTTPRequestHandler):

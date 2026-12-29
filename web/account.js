@@ -131,6 +131,12 @@ function accountSheet(m) {
   const form = m.body.closest("form");
   form.autocomplete = "on";
   form.method = "post";
+  // Announce the sheet without focusing a destructive-looking close control
+  // or opening the on-screen keyboard before the user chooses an input.
+  if (matchMedia("(pointer:coarse)").matches) {
+    m.heading.tabIndex = -1;
+    m.heading.autofocus = true;
+  }
   m.foot.replaceChildren(m.ok);
 }
 
@@ -351,7 +357,8 @@ function resetPassword(sdk, session) {
   $("toast").hidden = true;
   const password = credential(tr("新密码"), "lock", "new-password", "password");
   password.input.minLength = 8;
-  password.input.required = password.input.autofocus = true;
+  password.input.required = true;
+  password.input.autofocus = matchMedia("(pointer:fine)").matches;
   const m = modal(tr("重设密码"), tr("保存并登录"), async () => {
     const { error } = await sdk.updateUser({ password: password.input.value });
     if (error)

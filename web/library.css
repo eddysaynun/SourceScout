@@ -795,6 +795,11 @@ body:has(#editor[open]) {
 .accountSheet .sheet > * {
   flex: none;
 }
+/* Touch dialogs announce their static heading first. Only controls take
+   part in sequential keyboard navigation and show a focus ring. */
+.accountSheet .sheetHead h2[tabindex="-1"]:focus {
+  outline: none;
+}
 .accountSheet .sheetHead h2 {
   font-size: 1.625rem;
   line-height: 1.2;

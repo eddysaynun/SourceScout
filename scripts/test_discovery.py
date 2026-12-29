@@ -7,13 +7,13 @@ import unittest
 
 from playwright.sync_api import expect, sync_playwright
 
-from benchmark_ui import ROOT, BrowserServer, Site, snapshot
+from benchmark_ui import WEB, BrowserServer, Site, snapshot
 
 
 class DiscoveryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        site = functools.partial(Site, directory=str(ROOT / "web"))
+        site = functools.partial(Site, directory=str(WEB))
         server = BrowserServer(("127.0.0.1", 0), site)
         cls.base = f"http://127.0.0.1:{server.server_port}/"
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -49,6 +49,15 @@ class DiscoveryTest(unittest.TestCase):
                 row["year"] = 2024
                 row["language"] = "zh"
                 row["files"][0]["name"] = f"BBC-test-{i}.mp4"
+            if body["kind"] == "paper" and body["q"] == "Attention Is All You Need":
+                data["items"] = [
+                    dict(title=body["q"], url=url, type="pdf" if src == "arxiv" else "catalog",
+                         sources=[src], state="metadata", author=author, year=year)
+                    for url, src, author, year in [
+                        ("https://arxiv.org/pdf/1706.03762", "arxiv", "Ashish Vaswani", "2017"),
+                        ("https://doi.org/10.1000/paper-2", "crossref", "A. Example", "2025"),
+                    ]
+                ]
             route.fulfill(content_type="text/event-stream",
                           body="event: start\ndata: [\"d1\"]\n\nevent: done\ndata: " + json.dumps(data) + "\n\n")
 
@@ -150,6 +159,22 @@ class DiscoveryTest(unittest.TestCase):
         expect(p.locator("#comparison")).to_be_hidden()
         expect(p.locator("#compare")).to_be_disabled()
 
+    def test_paper_comparison_distinguishes_same_title_records(self):
+        p = self.visit(375)
+        p.click("#kinds [data-id=paper]")
+        self.search(p, "Attention Is All You Need")
+        expect(p.locator(".resultTitle small").first).to_have_text("Ashish Vaswani · 2017")
+        p.locator("#rows .title").first.click()
+        expect(p.locator("#rows .provenance").first).to_contain_text("arXiv 1706.03762")
+        p.click("#language")
+        p.click("#selectMode")
+        p.click("#chooseAll")
+        p.click("#compare")
+        expect(p.locator("#comparison")).to_contain_text("Identifier")
+        expect(p.locator("#comparison")).to_contain_text("DOI 10.1000/paper-2")
+        expect(p.locator("#comparison")).to_contain_text("arXiv 1706.03762")
+        self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
     def test_compare_subset_keeps_the_rest_of_the_list(self):
         p = self.visit(390)
         self.search(p, "地球脉动")
@@ -197,6 +222,15 @@ class DiscoveryTest(unittest.TestCase):
         self.search(p, "9780141439518")
         p.click("#elsewhere summary")
         expect(p.locator("#searchSites a").first).to_have_attribute("href","https://openlibrary.org/isbn/9780141439518")
+        for name, destination in [
+            ("https://doi.org/10.5281/zenodo.3723295", "https://doi.org/10.5281/zenodo.3723295"),
+            ("https://arxiv.org/pdf/1706.03762v7.pdf", "https://arxiv.org/abs/1706.03762v7"),
+        ]:
+            self.search(p, name + "?ref=" + secret)
+            p.click("#elsewhere summary")
+            expect(p.locator("#searchSites a").first).to_have_attribute("href", destination)
+            self.assertNotIn(secret, json.dumps(self.posts))
+            self.assertFalse(any(destination in url for url in self.requests))
 
     def test_pins_interest_and_category_survive_reload(self):
         p = self.visit(320)

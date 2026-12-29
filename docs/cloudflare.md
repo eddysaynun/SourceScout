@@ -4,7 +4,7 @@
 
 ## 发布流程
 
-GitHub 仓库的 main 分支触发 Cloudflare Workers Builds。构建命令为 `npm test`，部署命令为 `npx wrangler deploy`。构建器用 Python 下载公开目录，打包过滤后的索引、频道配置和系统入口，用 esbuild 生成按需加载的登录模块。部署配置见 [wrangler.jsonc](../wrangler.jsonc)。
+GitHub 仓库的 main 分支触发 Cloudflare Workers Builds。构建命令为 `npm test`，部署命令为 `npx wrangler deploy`。构建器用 Python 下载公开目录，打包过滤后的索引、频道配置和系统入口，用 [esbuild 打包脚本](../scripts/build_ui.js) 将站点生成到 `cloudflare/generated/site`。首页只需加载一个中文核心脚本，账号、知识库、搜索结果、比较表单独加载，英文词表和登录 SDK 也按需加载。保留旧版静态路径，便于已打开的标签页继续操作。部署配置见 [wrangler.jsonc](../wrangler.jsonc)。
 
 **首次发布账号功能前**，请按[账号与知识库配置](library.md)建表并设置本站的 Supabase Auth。已有账号服务的环境只需新增头像表，原有账号、会话、专题和搜索索引保持不变。
 

@@ -3,7 +3,7 @@ import { suggest } from "./suggest.js";
 import { t as tr, english as isEnglish, locale, count } from "./i18n.js";
 import { attributes } from "./attributes.js";
 import { updateSelection } from "./selection.js";
-import { compact, keywords, identifier } from "./query.js";
+import { compact, keywords, identifier, repo } from "./query.js";
 import { channelNames } from "./picks.js";
 import { $, el, icon } from "./ui.js";
 import { bookmark, mark as refreshBookmark } from "./library-entry.js";
@@ -57,15 +57,18 @@ $("elsewhere").ontoggle = () => {
   box.replaceChildren();
   if (!$("elsewhere").open || !canSearchElsewhere()) return;
   const id = identifier(started.q);
-  const repo = kind === "software" && /^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(started.q);
-  for (const [name, url] of searchSites[kind]) {
-    const direct = name === "GitHub" && repo;
-    const link = el("a", direct ? tr("打开 GitHub 仓库") : name);
-    link.href = direct
-      ? "https://github.com/" + started.q
-      : name === "Open Library" && id?.type === "isbn"
-        ? "https://openlibrary.org/isbn/" + id.q
-        : url + encodeURIComponent(started.q);
+  const destinations = searchSites[kind].map(([name, url]) => [name, url + encodeURIComponent(started.q)]);
+  if (kind === "software" && repo.test(started.q))
+    destinations[0] = [tr("打开 GitHub 仓库"), "https://github.com/" + started.q];
+  if (kind === "book" && id?.type === "isbn")
+    destinations[0] = ["Open Library", "https://openlibrary.org/isbn/" + id.q];
+  if (kind === "paper" && id?.type === "arxiv")
+    destinations.unshift([tr("查看 arXiv 原文"), "https://arxiv.org/abs/" + id.q]);
+  if (kind === "paper" && id?.type === "doi")
+    destinations.unshift([tr("打开 DOI 链接"), "https://doi.org/" + id.q]);
+  for (const [name, url] of destinations) {
+    const link = el("a", name);
+    link.href = url;
     link.rel = "noopener noreferrer";
     link.target = "_blank";
     link.append(icon("open", 14));
@@ -77,6 +80,9 @@ const providerNames = {
   arxiv: "arXiv",
   doi: "DOI",
   datacite: "DataCite",
+  zenodo: "Zenodo",
+  nature: "Nature",
+  alammar: "Jay Alammar",
   gutenberg: "Project Gutenberg",
   d1: "云端资源库",
   cloud: "云端目录",
@@ -268,6 +274,11 @@ function statusGroup(state) {
 function displayName(v) {
   return (v.title || v.folder || v.url).replace(/^夸克网盘[丨|]/, "");
 }
+function reference(v) {
+  if (kind !== "paper") return;
+  const id = identifier(v.url);
+  if (id?.kind === "paper") return (id.type === "arxiv" ? "arXiv " : "DOI ") + id.q;
+}
 function describe(v) {
   if (!/^https?:\/\//i.test(v.url)) return;
   let url;
@@ -284,6 +295,7 @@ function describe(v) {
   return {
     raw: v,
     url: v.url,
+    reference: reference(v),
     kind,
     tone,
     size,
@@ -405,7 +417,9 @@ function row(v, article, { size, formats }, [label, tone]) {
           : v.matched_by === "author"
             ? tr("作者匹配")
             : "";
-    detail.append(el("p", [evidence, why].filter(Boolean).join(" · "), "provenance"));
+    detail.append(
+      el("p", [evidence, article.choice?.reference, why].filter(Boolean).join(" · "), "provenance"),
+    );
     const reason = v.local
       ? tr("仅在本机识别，未检测链接内容。")
       : tr(reasons[v.reason]) || tr(detailText[v.state]);

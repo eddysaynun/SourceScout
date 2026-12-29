@@ -1,5 +1,6 @@
 import { picks } from "./picks.js";
 import { compact, synonyms, keywords } from "./query.js";
+import { titleFor } from "./suggest.js";
 
 // Curated concepts connect different media without confusing a related work
 // with an alias. Match whole concepts against normalized title variants.
@@ -39,7 +40,10 @@ export function tagsFor(kind, title) {
     .replaceAll("深度求索", "deepseek");
   return interests.filter((tag) => concepts[tag].test(text));
 }
-const keyOf = (v) => v.kind + ":" + compact(synonyms(v.kind, v.title)[0] || v.title);
+const keyOf = (v) => {
+  const title = titleFor(v.kind, v.title);
+  return v.kind + ":" + compact(synonyms(v.kind, title)[0] || title);
+};
 const overlap = (a, b) => a.filter((t) => b.includes(t)).length;
 const category = (type) => (type === "systems" ? "software" : type);
 const seeds = Object.entries(picks).flatMap(([type, titles]) =>
@@ -119,11 +123,19 @@ export function recommend(type, state, home, page = 0) {
   const seen = state.weights;
   const relevant = (t) => (explicit.includes(t) ? 3 : 0) + (seen.get(t) || 0);
   const seedsHere = seeds.filter((s) => s.type === type);
+  // A visitor already sees these links in the two adjacent lists. Group
+  // translated aliases and keep editorial rotation complete across pages.
+  const visible = (rows, n) => (rows || []).filter((v) => v.kind === category(type) && v.title).slice(0, n);
+  const elsewhere = new Set([...visible(home?.trending, 6), ...visible(home?.ready, 5)].map(keyOf));
   // Keep the editorial rotation stable for first-time visitors and categories
   // unrelated to their current interests.
   if (!seedsHere.some((v) => v.tags.some((t) => relevant(t) > 0.1))) {
+    if (elsewhere.size) seedsHere.sort((a, b) => Number(elsewhere.has(a.key)) - Number(elsewhere.has(b.key)));
     const start = (page * count) % seedsHere.length;
-    return seedsHere.slice(start, start + count);
+    return Array.from(
+      { length: Math.min(count, seedsHere.length) },
+      (_, i) => seedsHere[(start + i) % seedsHere.length],
+    );
   }
   const pool = candidates(home, true).filter(
     (s) => s.type === type && (s.order < 50 || s.tags.some(relevant)),
@@ -136,6 +148,7 @@ export function recommend(type, state, home, page = 0) {
       (v.trending || 0) +
       (v.ready || 0) * 1.2 +
       0.9 / (1 + v.order / 8) -
+      (elsewhere.has(v.key) ? 3 : 0) -
       (state.visited.has(v.key) ? 8 : 0);
     v.reason = tags[0];
   }

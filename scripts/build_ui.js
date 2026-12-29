@@ -54,3 +54,12 @@ for (const file of ["en.js", "style.css", "library.css"]) {
   const { code } = await transform(await readFile("web/" + file, "utf8"), { ...options, loader });
   await writeFile(output + "/" + file, code);
 }
+
+// Local test servers can still run web/index.html without this build.
+// The production page loads a single entry, then the requested feature.
+const html = (await readFile("web/index.html", "utf8"))
+  .replace(/^ *<link rel="modulepreload" [^>]+>\r?\n/gm, "")
+  .replace('src="/app.js"', 'src="/ui/app.js"');
+if (!html.includes('src="/ui/app.js"') || html.includes('rel="modulepreload"'))
+  throw new Error("Check the production entry in web/index.html");
+await writeFile(output + "/index.html", html);

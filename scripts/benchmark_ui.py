@@ -1,6 +1,7 @@
 """Local, repeatable Chrome benchmark. Does not contact providers or the production site."""
 import argparse
 import functools
+import gzip
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / os.getenv("SCOUT_WEB", "web")
 
 
 def snapshot(rows, files):
@@ -65,6 +67,62 @@ class Site(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         self.wfile.write(self.server.data)
+
+
+class CompressedSite(Site):
+    def do_GET(self):
+        path = Path(self.translate_path(self.path))
+        if path.is_dir():
+            path = path / "index.html"
+        if not path.is_file() or path.suffix not in (".html", ".js", ".css", ".svg"):
+            return super().do_GET()
+        body = gzip.compress(path.read_bytes(), compresslevel=6)
+        self.send_response(200)
+        self.send_header("Content-Type", self.guess_type(str(path)))
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def startup_benchmark(browser, url, width, args):
+    """Cold home and first search. No remote calls, browser cache or warmup."""
+    samples = []
+    for _ in range(args.runs):
+        phone = width < 900
+        page = browser.new_page(locale="zh-CN", viewport={"width": width, "height": 844},
+                                reduced_motion="reduce", is_mobile=phone, has_touch=phone)
+        session = page.context.new_cdp_session(page)
+        session.send("Emulation.setCPUThrottlingRate", {"rate": args.cpu})
+        session.send("Network.enable")
+        session.send("Network.emulateNetworkConditions", {
+            "offline": False, "latency": 100, "downloadThroughput": 800000, "uploadThroughput": 400000})
+        page.add_init_script("""{
+          const ready = selector => new Promise(resolve => {
+            const check = () => document.querySelector(selector)?.offsetWidth ?
+              resolve(performance.now()) : requestAnimationFrame(check);
+            requestAnimationFrame(check);
+          });
+          window.homeFrame = ready('#picks button');
+          window.resultFrame = ready('#rows article');
+          window.addEventListener('submit', () => window.sent = performance.now(), {capture:true,once:true});
+        }""")
+        page.goto(url, wait_until="domcontentloaded")
+        page.wait_for_selector("#picks button")
+        page.wait_for_selector('#fresh[aria-busy="false"]', state="attached")
+        sample = page.evaluate("""async () => {
+          const scripts=performance.getEntriesByType('resource').filter(r=>r.name.endsWith('.js'));
+          return {scripts:scripts.length, gzip_bytes:scripts.reduce((acc,r)=>acc+r.encodedBodySize,0),
+                  home_ms:await window.homeFrame};
+        }""")
+        page.fill("#q", "星际穿越")
+        (page.tap if phone else page.click)("#form .submit")
+        page.wait_for_selector("#rows article")
+        sample["first_result_ms"] = page.evaluate("async () => await window.resultFrame - window.sent")
+        samples.append(sample)
+        page.close()
+    print(json.dumps(dict(width=width, cpu=args.cpu, latency_ms=100, runs=args.runs,
+                          **{k: round(median(s[k] for s in samples), 1) for k in samples[0]})), flush=True)
 
 
 RUN = """expected => new Promise((resolve, reject) => {
@@ -145,7 +203,7 @@ def account_benchmark(browser, url, width, runs):
 
 
 def benchmark(args):
-    serve = functools.partial(Site, directory=str(args.web))
+    serve = functools.partial(CompressedSite if args.startup else Site, directory=str(args.web))
     data = json.dumps(snapshot(args.rows, args.files), ensure_ascii=False)
     with BrowserServer(("127.0.0.1", 0), serve) as server, sync_playwright() as pw:
         server.data = ('event: start\ndata: ["d1"]\n\nevent: done\ndata: ' + data + '\n\n').encode()
@@ -153,6 +211,9 @@ def benchmark(args):
         browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
         try:
             for width in args.width:
+                if args.startup:
+                    startup_benchmark(browser, f"http://127.0.0.1:{server.server_port}/", width, args)
+                    continue
                 if args.account:
                     account_benchmark(browser, f"http://127.0.0.1:{server.server_port}/", width, args.runs)
                     continue
@@ -182,8 +243,10 @@ def benchmark(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--account", action="store_true", help="Measure cold account entry with 100 ms latency")
-    parser.add_argument("--web", type=Path, default=ROOT / "web")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--account", action="store_true", help="Measure cold account entry with 100 ms latency")
+    mode.add_argument("--startup", action="store_true", help="Time first home and search frames with gzip")
+    parser.add_argument("--web", type=Path, default=WEB)
     parser.add_argument("--screens", type=Path)
     parser.add_argument("--rows", type=int, default=100)
     parser.add_argument("--files", type=int, default=40)

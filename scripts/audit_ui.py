@@ -14,7 +14,7 @@ import threading
 
 from playwright.sync_api import sync_playwright
 
-from benchmark_ui import ROOT, BrowserServer, Site, snapshot
+from benchmark_ui import WEB, BrowserServer, Site, snapshot
 
 
 # Resolve browser colors (including color-mix) into sRGB before compositing.
@@ -108,7 +108,7 @@ HIT = """() => {
 
 
 def run(args):
-    serve = partial(Site, directory=str(ROOT / "web"))
+    serve = partial(Site, directory=str(WEB))
     payload = json.dumps(snapshot(12, 3), ensure_ascii=False)
     pairs = {"light": set(), "dark": set()}
     issues = Counter()

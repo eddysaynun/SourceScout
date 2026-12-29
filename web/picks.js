@@ -1,3 +1,4 @@
+import { paperTitles } from "./query.js";
 import { externalDrives, mediaSources } from "./links.js";
 // Shared with the Worker so single searches can only surface these public titles.
 export const picks = {
@@ -115,26 +116,7 @@ export const picks = {
     "Ubuntu 22.04 desktop",
     "Ubuntu 22.04 server",
   ],
-  paper: [
-    "Attention Is All You Need",
-    "Deep Residual Learning for Image Recognition",
-    "Denoising Diffusion Probabilistic Models",
-    "Generative Adversarial Nets",
-    "Adam: A Method for Stochastic Optimization",
-    "Language Models are Few-Shot Learners",
-    "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
-    "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
-    "Auto-Encoding Variational Bayes",
-    "Playing Atari with Deep Reinforcement Learning",
-    "Deep Learning",
-    "Scaling Laws for Neural Language Models",
-    "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models",
-    "LoRA: Low-Rank Adaptation of Large Language Models",
-    "Learning Transferable Visual Models From Natural Language Supervision",
-    "The Illustrated Transformer",
-    "Segment Anything",
-    "Neural Ordinary Differential Equations",
-  ],
+  paper: paperTitles,
   model: [
     "Qwen/Qwen3.5",
     "openai/whisper-small",

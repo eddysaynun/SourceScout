@@ -11,6 +11,10 @@ export function titleFor(kind, text) {
     kind === "film"
       ? text
           .replace(/^(?:[\p{Extended_Pictographic}\uFE0F\u200D]+\s*)+/u, "")
+          .replace(
+            /^(?:[\[【](?:电影|电视剧|剧集|动画|动漫|纪录片|综艺)[\]】]|(?:电影|电视剧|剧集|动画|动漫|纪录片|综艺)\s*[：:])\s*/u,
+            "",
+          )
           .replace(/\s*[⭐★]\uFE0F?\s*\d+(?:\.\d+)?\s*$/u, "")
           .replace(/\s*[\[【](?:WEB[- ]?(?:DL|4K)|(?:国|粤|双)语中字|更至\d+集|内封简繁)[\]】]/gi, "")
           .trim() || text

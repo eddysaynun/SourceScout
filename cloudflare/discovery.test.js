@@ -509,10 +509,32 @@ test("DOI lookups use the matching registry and never retry throttled providers"
 });
 
 test("film discovery labels strip feed decorations but retain meaningful titles", () => {
+  assert.equal(titleFor("film", "🎬 【电影】星际穿越"), "星际穿越");
+  assert.equal(titleFor("film", "动漫：千与千寻"), "千与千寻");
+  assert.equal(titleFor("film", "电影人生"), "电影人生");
   assert.equal(titleFor("film", "🎬 片名 (2026) ⭐8.0"), "片名 (2026)");
   assert.equal(titleFor("film", "片名 第二季 (2026) [WEB-4K] [国语中字] [更至4集]"), "片名 第二季 (2026)");
   assert.equal(titleFor("film", "片名 [导演剪辑版]"), "片名 [导演剪辑版]");
   assert.equal(titleFor("book", "📕 Reading"), "📕 Reading");
+});
+
+test("first recommendations make room for items outside hot and fresh sections", () => {
+  const home = {
+    trending: [
+      { kind: "film", title: "Interstellar" },
+      { kind: "film", title: "流浪地球" },
+      { kind: "book", title: "西游记" },
+    ],
+    ready: [{ kind: "film", title: "🎬【电影】Inception" }],
+  };
+  const pages = [0, 1, 2].map((page) => recommend("film", profile(), home, page).map((v) => v.title));
+  assert.equal(pages[0].length, 8);
+  assert.ok(pages[0].includes("西游记"));
+  for (const title of ["星际穿越", "流浪地球", "盗梦空间"]) {
+    assert.ok(!pages[0].includes(title));
+    assert.ok(pages[2].includes(title));
+  }
+  assert.equal(new Set(pages.flat()).size, 24);
 });
 
 test("every editorial paper has an original reference without a live metadata request", async (t) => {
@@ -591,6 +613,8 @@ test("Zenodo verifies the exact record and deposited DOI, not another version", 
   let doi = "10.5281/zenodo.321";
   let id = 321;
   t.mock.method(globalThis, "fetch", async (raw) => {
+    if (raw.startsWith("https://api.datacite.org/"))
+      return Response.json({ data: { id: "10.5281/zenodo.other" } });
     assert.equal(raw, "https://zenodo.org/api/records/321");
     return Response.json({
       id,
@@ -598,7 +622,7 @@ test("Zenodo verifies the exact record and deposited DOI, not another version", 
       metadata: { title: "Open Data", creators: [{ name: "Author" }], publication_date: "2025-02-02" },
     });
   });
-  const { zenodo } = official(query("paper", doi));
+  const { doi: zenodo } = official(query("paper", doi));
   const [record] = await zenodo();
   assert.equal(record.url, "https://doi.org/" + doi);
   assert.equal(record.author, "Author");
@@ -609,5 +633,28 @@ test("Zenodo verifies the exact record and deposited DOI, not another version", 
   id = 321;
   doi = "10.5281/zenodo.322";
   assert.deepEqual(await zenodo(), []);
-  assert.equal(official(query("paper", "10.5281/zenodo.321/other")).zenodo, undefined);
+  assert.deepEqual(await official(query("paper", "10.5281/zenodo.321/other")).doi(), []);
+});
+
+test("a verified Zenodo result cancels a stalled registry lookup", async (t) => {
+  const doi = "10.5281/zenodo.321";
+  let cancelled = false;
+  t.mock.method(globalThis, "fetch", async (raw, { signal }) => {
+    if (raw.startsWith("https://api.datacite.org/"))
+      return new Promise((_, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            cancelled = true;
+            reject(signal.reason);
+          },
+          { once: true },
+        );
+      });
+    assert.equal(raw, "https://zenodo.org/api/records/321");
+    return Response.json({ id: 321, doi, metadata: { title: "Deposit" } });
+  });
+  const [record] = await official(query("paper", doi)).doi();
+  assert.deepEqual(record.sources, ["zenodo"]);
+  assert.ok(cancelled);
 });

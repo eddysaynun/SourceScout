@@ -407,8 +407,9 @@ class LibraryTest(unittest.TestCase):
         p = self.visit("?lang=en#register", 390)
         expect(p.locator("#modalTitle")).to_have_text("Create Account")
         expect(p.locator(".credential:visible")).to_have_count(4)
-        self.assertFalse(p.evaluate("""performance.getEntriesByType("resource").some(r =>
-            ["/library.js","/editor.js","/library-store.js","/generated/auth.js"].includes(new URL(r.name).pathname))"""))
+        scripts = p.evaluate("""performance.getEntriesByType("resource")
+            .map(r => new URL(r.name).pathname).filter(path => path.endsWith(".js"))""")
+        self.assertCountEqual(scripts, ["/ui/app.js", "/ui/account.js", "/en.js"])
         p.click(".authLinks button")
         p.wait_for_url("**/?lang=en#login")
         expect(p.locator(".credential:visible")).to_have_count(2)

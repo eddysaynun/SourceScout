@@ -83,10 +83,12 @@ export function show(all, compare, remove, save) {
       (cell, v) => cell.append(el("span", v.label, v.tone)),
     );
     field("作者", (v) => v.raw.author);
+    field("标识符", (v) => v.reference);
     field("语言", (v) => v.raw.language?.toUpperCase());
     for (const key of new Set(items.flatMap((v) => Object.keys(v.specs))))
       field(key, (v) =>
-        v.specs[key]?.split(" / ")
+        v.specs[key]
+          ?.split(" / ")
           .map((value) => tr(value))
           .join(" / "),
       );
