@@ -174,6 +174,7 @@ form {
   position: relative;
 }
 #kinds {
+  min-height: 40px;
   justify-content: center;
   gap: clamp(5px, 1.2vw, 17px);
   margin: 0 auto 19px;
@@ -213,6 +214,9 @@ form {
   box-shadow:
     0 0 0 3px #5885ff12,
     0 8px 30px var(--shade);
+}
+#lens {
+  flex: 0 0 23px;
 }
 #q {
   background: none;
@@ -647,6 +651,7 @@ article {
     margin: clamp(34px, 13vh, 126px) auto 26px;
   }
   #kinds {
+    min-height: 57px;
     display: grid;
     grid-template-columns: repeat(5, 1fr);
     gap: 3px;
@@ -787,14 +792,19 @@ article {
   display: none;
 }
 #discover {
+  /* Keep the board anchors fixed even when the async shelf has no entries. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 30px auto;
+  row-gap: 16px;
   max-width: 790px;
-  margin: 26px auto 60px;
+  margin: 18px auto 60px;
 }
 .boards {
+  grid-row: 2;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: clamp(28px, 6vw, 74px);
-  margin-top: 28px;
 }
 .boards section {
   min-width: 0;
@@ -919,6 +929,8 @@ article {
   font-size: 13px;
 }
 #fresh strong {
+  min-width: calc(3em + 22px);
+  justify-content: flex-end;
   color: var(--green);
   gap: 6px;
   white-space: nowrap;
@@ -930,6 +942,15 @@ article {
   min-width: 0;
   overflow: auto;
   scrollbar-width: none;
+}
+#fresh[aria-busy="true"] #freshList::before {
+  content: "";
+  width: 68px;
+  height: 10px;
+  margin: 9px 0;
+  border-radius: 4px;
+  background: var(--line);
+  box-shadow: 88px 0 var(--line), 176px 0 var(--line);
 }
 #freshList button {
   min-width: 0;
@@ -945,12 +966,12 @@ article {
     margin: clamp(12px, 4vh, 45px) auto 15px;
   }
   #discover {
-    margin: 20px 3px 44px;
+    margin: 14px 3px 44px;
+    row-gap: 12px;
   }
   .boards {
     grid-template-columns: 1fr;
     gap: 20px;
-    margin-top: 22px;
   }
   #freshList button {
     flex: none;

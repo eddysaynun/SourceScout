@@ -935,7 +935,7 @@ for (const btn of $("softwareKinds").children) {
 }
 function showHome(data) {
   homeData = data;
-  const hot = (data.trending || []).slice(0, 6);
+  const hot = (data.trending || []).filter((v) => v.kind === kind).slice(0, 6);
   $("clearHot").hidden = !!data.public || !hot.length;
   $("hotList").replaceChildren(
     ...hot.map((v, i) => {
@@ -951,6 +951,7 @@ function showHome(data) {
   }
   const fresh = (data.ready || []).filter((v) => v.kind === kind).slice(0, 5);
   $("fresh").hidden = !fresh.length;
+  $("fresh").setAttribute("aria-busy", "false");
   $("freshList").replaceChildren(
     ...fresh.map((v) => {
       const b = shortcut(v);
@@ -988,6 +989,7 @@ $("clearHot").onclick = async () => {
 };
 $("fresh").querySelector("strong").prepend(icon("pass", 16));
 $("discover").querySelectorAll("h2")[1].prepend(icon("rising", 20));
+$("discover").querySelector(".boards").hidden = false;
 refreshHome();
 fetch("/quality")
   .then((r) => (r.ok ? r.json() : {}))

@@ -35,10 +35,17 @@ export async function info(db, path) {
   const day = Math.floor(now() / 86400);
   const { results } = await db
     .prepare(
-      `SELECT kind,term,min(title) AS title,sum(hits) AS count FROM heat WHERE day BETWEEN ? AND ?
-    GROUP BY kind,term
-    HAVING sum(hits)>=3 OR (kind || ':' || term) IN (SELECT value FROM json_each(?))
-    ORDER BY count DESC,max(day) DESC,max(rowid) DESC LIMIT 6`,
+      `WITH weekly AS (
+       SELECT kind,term,min(title) AS title,sum(hits) AS count,max(day) AS last_day,max(rowid) AS last_id
+       FROM heat WHERE day BETWEEN ? AND ?
+       GROUP BY kind,term
+       HAVING sum(hits)>=3 OR (kind || ':' || term) IN (SELECT value FROM json_each(?))
+     ), ranked AS (
+       SELECT *,row_number() OVER (PARTITION BY kind ORDER BY count DESC,last_day DESC,last_id DESC) AS position
+       FROM weekly
+     )
+     SELECT kind,term,title,count FROM ranked WHERE position<=6
+     ORDER BY count DESC,last_day DESC,last_id DESC`,
     )
     .bind(day - 6, day, publicTerms)
     .all();

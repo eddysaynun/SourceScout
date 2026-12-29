@@ -496,19 +496,27 @@ test(
   },
 );
 test(
-  "only observed titles rank, at most six, and direct category picks also work for papers",
+  "each category ranks up to six eligible terms, including identical titles across categories",
   { skip: !sqlite },
   async () => {
     const DB = database();
     assert.deepEqual((await discover(DB)).trending, []);
-    for (const title of ["三体", "指环王", "西游记", "现在就出发", "阿凡达", "沙丘", "甄嬛传"])
-      await record(DB, { kind: "film", q: title });
+    for (const title of ["三体", "指环王", "西游记", "现在就出发", "阿凡达", "沙丘", "甄嬛传"]) {
+      for (let i = 0; i < 2; i++) await record(DB, { kind: "film", q: title });
+    }
+    await record(DB, { kind: "film", q: "三体" });
     const title = "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding";
     await record(DB, { kind: "paper", q: title });
+    await record(DB, { kind: "book", q: "三体" });
+    await record(DB, { kind: "software", q: "Debian" });
     const { trending } = await discover(DB);
-    assert.equal(trending.length, 6);
-    assert.deepEqual(trending[0], { kind: "paper", title, count: 1 });
-    assert(trending.every((r) => r.count === 1));
+    const byKind = (kind) => trending.filter((v) => v.kind === kind);
+    assert.equal(byKind("film").length, 6);
+    assert.deepEqual(byKind("film")[0], { kind: "film", title: "三体", count: 3 });
+    assert.deepEqual(byKind("book"), [{ kind: "book", title: "三体", count: 1 }]);
+    assert.deepEqual(byKind("paper"), [{ kind: "paper", title, count: 1 }]);
+    assert.deepEqual(byKind("software"), [{ kind: "software", title: "Debian", count: 1 }]);
+    assert.deepEqual(byKind("model"), []);
     assert.equal((await discover(undefined)).unavailable, true);
   },
 );

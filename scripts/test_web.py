@@ -22,8 +22,12 @@ class Fixture(SimpleHTTPRequestHandler):
         if self.path == "/discover":
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(json.dumps(dict(trending=[dict(kind="book", title="Novel", count=4)],
-                                            ready=[dict(kind="film", title="Verified", channel="115")])).encode())
+            self.wfile.write(json.dumps(dict(
+                public=True,
+                trending=[dict(kind="book", title="Novel", count=4),
+                          dict(kind="film", title="星际穿越", count=2)],
+                ready=[dict(kind="film", title="Verified", channel="115")],
+            )).encode())
             return
         if self.path != "/health":
             return super().do_GET()
@@ -111,6 +115,59 @@ class Fixture(SimpleHTTPRequestHandler):
 
 
 class WebTest(unittest.TestCase):
+    def test_home_layout_while_discovery_is_pending(self):
+        """Hold each network response, then compare positions on either side of it."""
+        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
+            for width in (390, 1440):
+                for state in ("loaded", "empty", "failed", "switched"):
+                    with self.subTest(width=width, state=state):
+                        page = browser.new_page(viewport={"width": width, "height": 900})
+                        scripts, discovery = [], []
+                        page.route("**/app.js", lambda route: scripts.append(route))
+                        page.route("**/discover", lambda route: discovery.append(route))
+                        with page.expect_request("**/app.js"):
+                            page.goto(f"http://127.0.0.1:{server.server_port}/", wait_until="commit")
+                        expect(page.locator("#q")).to_be_visible()
+                        search = page.locator("#q").bounding_box()
+                        with page.expect_request("**/discover"):
+                            scripts[0].continue_()
+                        expect(page.locator("#picks button")).to_have_count(8)
+                        self.assertEqual(search, page.locator("#q").bounding_box())
+                        if state == "switched":
+                            page.click("#kinds [data-id=book]")
+                        expect(page.locator("#fresh")).to_have_attribute("aria-busy", "true")
+
+                        def anchors():
+                            return page.evaluate("""() => ['#q', '#recommendations', '#hotList'].map(s => {
+                              const { x, y } = document.querySelector(s).getBoundingClientRect();
+                              return [x, y];
+                            })""")
+
+                        before = anchors()
+                        if state == "failed":
+                            discovery[0].fulfill(status=503)
+                        else:
+                            data = {"public": True, "ready": [], "trending": []}
+                            if state != "empty":
+                                for kind, title in [("film", "Film"), ("book", "Book")]:
+                                    data["trending"].append(dict(kind=kind, title=title, count=1))
+                                    data["ready"].append(dict(kind=kind, title=title * 40, channel="quark"))
+                            discovery[0].fulfill(json=data)
+                        expect(page.locator("#fresh")).to_have_attribute("aria-busy", "false")
+                        self.assertEqual(before, anchors())
+                        if state in ("failed", "empty"):
+                            expect(page.locator("#fresh")).to_be_hidden()
+                        else:
+                            title = "Book" if state == "switched" else "Film"
+                            expect(page.locator("#freshList button")).to_have_text(title * 40)
+                            expect(page.locator("#hotList button")).to_have_text("1" + title)
+                        self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                        page.close()
+            browser.close()
+
     def test_stream_and_filters(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
             server.check = threading.Event()
@@ -132,6 +189,7 @@ class WebTest(unittest.TestCase):
             page.click("#softwareKinds [data-type=systems]")
             expect(page.locator("#picks")).to_contain_text("Debian")
             expect(page.locator("#picks")).to_contain_text("Windows 11")
+            expect(page.locator("#hotList")).to_have_text("暂无上榜词")
             page.reload()
             expect(page.locator("#softwareKinds [data-type=systems]")).to_have_attribute("aria-pressed", "true")
             expect(page.locator("#picks")).to_contain_text("Debian")
@@ -141,6 +199,7 @@ class WebTest(unittest.TestCase):
             page.reload()
             expect(page.locator("#kinds [data-id=book]")).to_have_attribute("aria-pressed", "true")
             expect(page.locator("#picks")).to_contain_text("红楼梦")
+            expect(page.locator("#hotList button")).to_have_text("1Novel")
             expect(page.locator("#picks [data-kind=film]")).to_have_count(0)
             expect(page.locator("#softwareKinds")).to_be_hidden()
             expect(page.locator("#fresh")).to_be_hidden()
@@ -148,8 +207,8 @@ class WebTest(unittest.TestCase):
             expect(page.locator("#picks [data-kind=film]")).to_have_count(8)
             expect(page.locator("#freshList")).to_contain_text("Verified")
             expect(page.locator("#hotList button strong")).to_have_text("1")
-            expect(page.locator("#hotList button .pickTitle")).to_have_text("Novel")
-            expect(page.locator("#hotList button")).to_have_text("1Novel")
+            expect(page.locator("#hotList button .pickTitle")).to_have_text("星际穿越")
+            expect(page.locator("#hotList button")).to_have_text("1星际穿越")
             expect(page.locator("#hotList small")).to_have_count(0)
             page.click("#cycle")
             expect(page.locator("#picks")).to_contain_text("千与千寻")
@@ -197,6 +256,7 @@ class WebTest(unittest.TestCase):
             expect(rows.first).to_contain_text("上次检测")
             self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
             page.fill("#q", "")
+            page.click("#kinds [data-id=book]")
             page.click("#hotList button")
             expect(page.locator("#stop")).to_be_hidden()
             self.assertEqual(server.query["q"], "Novel")
