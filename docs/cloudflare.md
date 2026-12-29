@@ -20,14 +20,16 @@ npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 
 查询按链接合并，优先展示有证据的条目。热榜只统计带网页标记的短查询，近七天内至少出现三次才公开。搜索快照保留 30 分钟，空结果保留 2 分钟。检测记录单独更新，常规结果有效 6 小时，无法确认保留 30 分钟，明确失效保留 24 小时。过期证据不再算通过。新查询会触发按需复检，定时任务也会抽样复检。
 
-Browser Run 只对允许的网盘域名执行匿名检测。项目每天最多尝试 26 次浏览器检测，前 6 次可用于预检测，优先处理搜索请求。配额按 UTC 日期记录，实际可用次数受页面耗时与账号共享用量影响。没有登录态，无法保证进入子目录或打开受限分享。普通 HTTP 检测独立执行。详见 [Browser Run 计费](https://developers.cloudflare.com/browser-run/pricing/)、[D1 计费](https://developers.cloudflare.com/d1/platform/pricing/)和 [Workers 限制](https://developers.cloudflare.com/workers/platform/limits/)。
+普通网盘检测由 Workers 直接发起匿名 HTTP 请求。夸克、UC、115、123、阿里和百度支持公开目录检测，部分服务可在分享只有一个文件夹时继续读取下一级。天翼可识别受限分享和单文件，迅雷公开页面可能只提供空白框架。不会猜测访问码或绕过验证码。网盘会话和匿名访问令牌只在单次检查内使用。
+
+项目按 UTC 日给前台和后台 HTTP 检测分别设置 2,400、1,200 个名额。一次检查可能发出多个请求。每轮前台最多取 6 条且最坏不超过 20 个网盘请求，后台按时间分配预算，每分钟最多取 2 条。D1 的任务租约阻止并发重复检查。遇到 429 暂停该来源 10 分钟。仅部分动态页面无法判断时才尝试 Browser Run，每天至多 26 次。配额按 UTC 日期记录，实际可用次数受页面耗时与账号共享用量影响。没有登录态，无法保证进入子目录或打开受限分享。普通 HTTP 检测独立执行。详见 [Browser Run 计费](https://developers.cloudflare.com/browser-run/pricing/)、[D1 计费](https://developers.cloudflare.com/d1/platform/pricing/)和 [Workers 限制](https://developers.cloudflare.com/workers/platform/limits/)。
 
 ## 排查
 
 D1 控制台可用下列查询观察进度。检查 `feeds.error` 和 `jobs` 中的 `cron`、`build`。导出诊断时避免包含查询词、分享地址、访问码或环境凭据。
 
 ```sql
-SELECT id, value, updated FROM jobs WHERE id IN ('cron','build') OR id LIKE 'browser-%';
+SELECT id, value, updated FROM jobs WHERE id IN ('cron','build') OR id GLOB 'browser-*' OR id GLOB 'search-*' OR id GLOB 'background-*';
 SELECT kind, count(*) AS resources FROM resources GROUP BY kind;
 SELECT state, count(*) AS fresh FROM evidence WHERE due > unixepoch() GROUP BY state;
 SELECT name, latest, oldest, pages, synced, error FROM feeds ORDER BY attempted DESC;

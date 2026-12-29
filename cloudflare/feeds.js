@@ -1,5 +1,5 @@
 import { catalog, download, item, merge, norm, now, readJSON, repo, share, shares } from "./common.js";
-import { drain, queueChecks } from "./checks.js";
+import { drain, queueChecks } from "./scheduler.js";
 
 function clean(html) {
   return html
@@ -243,7 +243,11 @@ async function cleanup(db) {
   await db.batch([
     db.prepare("DELETE FROM cache WHERE until<?").bind(t),
     db.prepare("DELETE FROM heat WHERE day<?").bind(Math.floor(t / 86400) - 6),
-    db.prepare("DELETE FROM jobs WHERE id LIKE 'browser-%' AND updated<?").bind(t - 172800),
+    db
+      .prepare(
+        "DELETE FROM jobs WHERE (id LIKE 'browser-%' OR id LIKE 'background-%' OR id LIKE 'search-%') AND updated<?",
+      )
+      .bind(t - 172800),
     db.prepare("DELETE FROM queue WHERE queued<?").bind(t - 86400),
     db.prepare("DELETE FROM resources WHERE seen<?").bind(t - 90 * 86400),
     db.prepare("DELETE FROM evidence WHERE due<?").bind(t - 30 * 86400),
@@ -254,7 +258,7 @@ export async function tick(event, env) {
     minute = Math.floor(event.scheduledTime / 60000),
     feeds = catalog.feeds;
   const needRollup = minute % 30 === 1 || !(await getJob(db, "quality", null));
-  const tasks = { sync: sync(db, feeds[minute % feeds.length]), browser: drain(env), catalog: syncBuild(db) };
+  const tasks = { sync: sync(db, feeds[minute % feeds.length]), checks: drain(env), catalog: syncBuild(db) };
   if (minute % 60 === 4) tasks.recheck = recheck(db);
   if (minute % 3 === 0) tasks.history = sync(db, feeds[(Math.floor(minute / 3) + 1) % feeds.length], true);
   if (minute % 15 === 0) tasks.refresh = refresh(db, Math.floor(minute / 15));

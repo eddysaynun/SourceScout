@@ -1,6 +1,7 @@
 import { catalog, checked, item, merge, norm, now, shares, terms } from "./common.js";
-import { applyChecks, drain, fileCheck, queueChecks, reserve, saveCheck } from "./checks.js";
+import { applyChecks, fileCheck, saveCheck } from "./checks.js";
 import { getJob, realtime, saveResources } from "./feeds.js";
+import { schedule, usage } from "./scheduler.js";
 import { official } from "./providers.js";
 
 export async function info(db, path) {
@@ -12,6 +13,7 @@ export async function info(db, path) {
       public: true,
       storage: "D1",
       cron: await getJob(db, "cron", null),
+      checks: await usage(db),
       channels: catalog.feeds.length,
       catalog_channels: Object.fromEntries(
         Object.keys(catalog.index).map((k) => [k, k === "film" ? shares : catalog.channels[k] || []]),
@@ -87,7 +89,7 @@ function rank(v, scores) {
           : 0)
   );
 }
-function summarize(q, items, sources, start, cached, pending = 0) {
+function summarize(q, items, sources, start, cached) {
   const groups = new Set(items.map((v) => norm(v.title)));
   return {
     mode: "cloudflare",
@@ -95,7 +97,7 @@ function summarize(q, items, sources, start, cached, pending = 0) {
     items,
     sources,
     cached,
-    pending,
+    pending: items.filter((v) => v.checking).length,
     ms: Date.now() - start,
     raw: sources.reduce((n, s) => n + s.count, 0),
     unique_urls: items.length,
@@ -110,20 +112,21 @@ export async function search(env, ctx, q, status, emit = () => {}) {
     key = cacheKey(q);
   const row = await db.prepare("SELECT body FROM cache WHERE id=? AND until>?").bind(key, now()).first();
   if (row) {
-    const { items, sources, checking, until } = JSON.parse(row.body);
+    const { items, sources } = JSON.parse(row.body);
     emit(
       "start",
       sources.map((s) => s.source),
     );
     for (const stat of sources) emit("source", { stat, items: [] });
-    const results = await applyChecks(db, q, items);
-    if (!status && q.verify && env.BROWSER) {
-      const stale = results.filter((v) => !v.checked_at && v.state === "link");
-      if (stale.length) ctx.waitUntil(queueChecks(db, stale));
-    }
-    const pending =
-      checking && until > now() && results.some((v) => v.url === checking && !v.checked_at) ? 1 : 0;
-    return summarize(q, results, sources, start, true, pending);
+    let results = await applyChecks(db, q, items);
+    if (!status && q.verify && (await schedule(env, ctx, results))) results = await applyChecks(db, q, items);
+    return summarize(
+      q,
+      results.sort((a, b) => Number(checked(b)) - Number(checked(a))),
+      sources,
+      start,
+      true,
+    );
   }
   if (status) return null;
   const jobs = { d1: () => indexed(db, q) };
@@ -135,6 +138,7 @@ export async function search(env, ctx, q, status, emit = () => {}) {
     results = [],
     checks = [],
     testing = new Set();
+  let driveWork;
   const scores = getJob(db, "quality", {}).catch(() => ({}));
   await Promise.all(
     Object.entries(jobs).map(async ([source, run]) => {
@@ -152,8 +156,24 @@ export async function search(env, ctx, q, status, emit = () => {}) {
       stat.ms = Date.now() - begun;
       sources.push(stat);
       results.push(...items);
-      emit("source", { stat, items });
+      emit("source", {
+        stat,
+        items: q.verify
+          ? items.map((v) => (v.state === "link" && !v.checked_at ? { ...v, state: "unchecked" } : v))
+          : items,
+      });
       if (!q.verify) return;
+      if (!driveWork && items.some((v) => shares.includes(v.type) && !v.checked_at && !v.checking)) {
+        driveWork = scores
+          .then((quality) =>
+            schedule(
+              env,
+              ctx,
+              [...items].sort((a, b) => rank(b, quality) - rank(a, quality)),
+            ),
+          )
+          .catch(() => 0);
+      }
       const candidates = items.filter(
         (v) => !v.checked_at && ["model", "torrent", "pdf"].includes(v.type) && !testing.has(v.url),
       );
@@ -175,17 +195,7 @@ export async function search(env, ctx, q, status, emit = () => {}) {
   await Promise.all(checks);
   const quality = await scores;
   const items = merge(results, 100).sort((a, b) => rank(b, quality) - rank(a, quality));
-  let checking;
-  if (q.verify && env.BROWSER) {
-    const queued = await queueChecks(db, items);
-    if (queued.length) {
-      const next = await reserve(env);
-      if (next) {
-        if (queued.some((v) => v.url === next.url)) checking = next.url;
-        ctx.waitUntil(drain(env, next));
-      }
-    }
-  }
+  await driveWork;
   // Cache candidate metadata separately. Evidence can change between two polls.
   const raw = items.map(({ url, title, type, sources, size_bytes, reported_sha256 }) => ({
     url,
@@ -199,7 +209,14 @@ export async function search(env, ctx, q, status, emit = () => {}) {
   const ttl = items.length ? 1800 : 120;
   await db
     .prepare("INSERT OR REPLACE INTO cache VALUES(?,?,?)")
-    .bind(key, JSON.stringify({ items: raw, sources, checking, until: now() + 25 }), now() + ttl)
+    .bind(key, JSON.stringify({ items: raw, sources }), now() + ttl)
     .run();
-  return summarize(q, items, sources, start, false, checking ? 1 : 0);
+  const latest = q.verify ? await applyChecks(db, q, raw) : items;
+  return summarize(
+    q,
+    latest.sort((a, b) => rank(b, quality) - rank(a, quality)),
+    sources,
+    start,
+    false,
+  );
 }

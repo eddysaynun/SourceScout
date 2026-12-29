@@ -1,4 +1,4 @@
-import { now, checked, files, matches, repo, share, readJSON, shares } from "./common.js";
+import { now, files, matches, repo, share, readJSON, shares } from "./common.js";
 
 const selectors = {
   quark: "tr[data-row-key] .filename-text",
@@ -17,22 +17,41 @@ export function classify(q, v) {
     return { ...v, state: "file_match", reason: "" };
   return v;
 }
+// Unlike snapshots, active work and evidence are shared across all queries.
+// A pending lease is never a positive check and disappears if its Worker exits.
 export async function applyChecks(db, q, items) {
   if (!q.verify || !items.length) return items;
+  const t = now();
   const { results } = await db
-    .prepare("SELECT * FROM evidence WHERE due>? AND url IN (SELECT value FROM json_each(?))")
-    .bind(now(), JSON.stringify(items.map((v) => v.url)))
+    .prepare(
+      `SELECT input.value AS url,e.details,e.checked,e.due,
+    CASE WHEN tasks.priority<20 AND tasks.lease>? THEN 1 ELSE 0 END AS pending
+    FROM json_each(?) AS input
+    LEFT JOIN evidence AS e ON e.url=input.value AND e.due>?
+    LEFT JOIN queue AS tasks ON tasks.url=input.value`,
+    )
+    .bind(t, JSON.stringify(items.map((v) => v.url)), t)
     .all();
   const byURL = new Map(results.map((v) => [v.url, v]));
   return items.map((v) => {
     const e = byURL.get(v.url);
-    if (!e || (checked(v) && v.checked_at >= e.checked)) return v;
-    return classify(q, { ...v, ...JSON.parse(e.details), checked_at: e.checked, expires_at: e.due });
+    if (!e?.details) return e?.pending ? { ...v, checking: true, state: "unchecked", reason: "queued" } : v;
+    const details = JSON.parse(e.details);
+    return classify(q, {
+      ...v,
+      method: shares.includes(v.type) ? "legacy" : "http",
+      ...details,
+      checked_at: e.checked,
+      expires_at: e.due,
+    });
   });
 }
+
 export async function saveCheck(db, v, details) {
   const t = now(),
-    due = t + (details.state === "expired" ? 86400 : details.state === "unknown" ? 1800 : 21600);
+    due =
+      t +
+      (["expired", "blocked"].includes(details.state) ? 86400 : details.state === "unknown" ? 1800 : 21600);
   await db
     .prepare("INSERT OR REPLACE INTO evidence VALUES (?,?,?,?,?,?)")
     .bind(v.url, v.sources[0], details.state, JSON.stringify(details), t, due)
@@ -122,24 +141,7 @@ function safeShare(v) {
   const target = share(v.url);
   return !!selectors[v.type] && target?.type === v.type && target.url === v.url;
 }
-export async function queueChecks(db, items, priority = 0) {
-  const selected = items.filter((v) => safeShare(v) && !v.checked_at).slice(0, priority ? 1 : 3);
-  if (!selected.length) return [];
-  const t = now();
-  await db.batch(
-    selected.map((v, i) =>
-      db
-        .prepare(
-          `INSERT INTO queue(url,source,priority,queued)
-    SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM evidence WHERE url=? AND due>?)
-    ON CONFLICT(url) DO UPDATE SET priority=min(priority,excluded.priority)`,
-        )
-        .bind(v.url, v.sources[0], priority + i, t, v.url, t),
-    ),
-  );
-  return selected;
-}
-async function scrape(browser, v) {
+export async function scrape(browser, v) {
   if (!safeShare(v)) return { state: "unknown" };
   const res = await browser.quickAction("scrape", {
     url: v.url,
@@ -164,57 +166,4 @@ async function scrape(browser, v) {
     return { state: "expired" };
   if (/请输入.*(提取码|访问码)|请先登录|安全验证|验证码/.test(text)) return { state: "locked" };
   return { state: "unknown" };
-}
-
-// Atomic leases keep foreground searches and scheduled work from spending
-// the daily allowance on the same share. Reserve most sessions for searches.
-export async function reserve(env) {
-  const db = env.DB,
-    t = now(),
-    day = Math.floor(t / 86400);
-  if (!env.BROWSER) return;
-  const recent = await db
-    .prepare("SELECT * FROM jobs WHERE id=?")
-    .bind("browser-" + day)
-    .first();
-  if (recent && (+recent.value >= 26 || recent.updated >= t - 20)) return;
-  const v = await db
-    .prepare(
-      `UPDATE queue SET lease=? WHERE url=(SELECT url FROM queue
-    WHERE lease<? AND queued>? AND priority<? ORDER BY priority,queued DESC LIMIT 1) RETURNING url,source,priority`,
-    )
-    .bind(t + 35, t, t - 86400, Number(recent?.value || 0) >= 6 ? 10 : 100)
-    .first();
-  if (!v) return;
-  const budget = await db
-    .prepare(
-      `INSERT INTO jobs VALUES(?,1,?) ON CONFLICT(id) DO UPDATE SET
-    value=CAST(value AS INTEGER)+1,updated=excluded.updated WHERE CAST(value AS INTEGER)<? AND updated<? RETURNING value`,
-    )
-    .bind("browser-" + day, t, v.priority >= 10 ? 6 : 26, t - 20)
-    .first();
-  if (!budget) {
-    await db
-      .prepare("UPDATE queue SET lease=? WHERE url=?")
-      .bind(t + 20, v.url)
-      .run();
-    return;
-  }
-  return v;
-}
-export async function drain(env, v) {
-  const db = env.DB;
-  v ||= await reserve(env);
-  if (!v) return;
-  const target = share(v.url);
-  if (!target) return;
-  let details;
-  try {
-    details = await scrape(env.BROWSER, target);
-  } catch (e) {
-    details = { state: "unknown", reason: "browser unavailable" };
-    console.warn("browser check", String(e.message).match(/^browser \d+$/)?.[0] || "not available");
-  }
-  await saveCheck(db, { ...target, sources: [v.source] }, details);
-  await db.prepare("DELETE FROM queue WHERE url=?").bind(v.url).run();
 }

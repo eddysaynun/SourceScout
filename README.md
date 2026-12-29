@@ -8,7 +8,7 @@ SourceScout 聚合影视、图书、软件与操作系统、论文和 AI 模型�
 
 - Cloudflare Workers 提供静态页面、搜索 API、来源并发查询、去重和结果排序。
 - D1 保存资源索引、检测证据、任务队列、频道进度、搜索缓存和近七天热榜。
-- Cron Triggers 轮转公开频道、回溯历史、更新目录并处理后台检测。Browser Run 在免费预算内读取部分网盘的公开页面。
+- Cron Triggers 轮转公开频道、回溯历史、更新目录并处理后台检测。优先通过 HTTP 和公开分享接口读取文件目录，Browser Run 在免费预算内补查部分动态页面。
 - GitHub 的 main 分支通过 Workers Builds 发布。生产环境不依赖常驻电脑、容器或隧道。
 
 ## 搜索接口

@@ -45,7 +45,8 @@ test("reject administration, oversized searches and cross-site requests", async 
   );
 });
 
-import { classify, queueChecks, reserve } from "./checks.js";
+import { classify } from "./checks.js";
+import { schedule, drain, usage, selectChecks, limits } from "./scheduler.js";
 import { parseFeed, saveResources, tick } from "./feeds.js";
 import { merge, share, now } from "./common.js";
 import { readFileSync } from "node:fs";
@@ -95,42 +96,106 @@ function database() {
     batch: (arr) => Promise.all(arr.map((s) => s.all())),
   };
 }
-test("stream, cache, live evidence, browser lease and expiry", { skip: !sqlite }, async (t) => {
+test("stream, cache, public HTTP, expiry and independent budgets", { skip: !sqlite }, async (t) => {
   const DB = database(),
     pending = [];
   const ctx = { waitUntil: (p) => pending.push(p) };
-  const env = {
-    DB,
-    BROWSER: {
-      quickAction: async () => Response.json({ result: [{ results: [{ text: "星际穿越.mkv" }] }] }),
-    },
-  };
-  const data = parseFeed("film", "demo", html);
-  await saveResources(DB, "film", data.items);
-  t.mock.method(globalThis, "fetch", async () => new Response(html));
-  const query = { ...film, verify: true };
-  const stream = await worker.fetch(request("/search/stream", query), env, ctx);
+  const env = { DB };
+  const d = parseFeed("film", "demo", html);
+  await saveResources(DB, "film", d.items);
+  let finish;
+  const wait = new Promise((resolve) => {
+    finish = resolve;
+  });
+  let apiCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.startsWith("https://t.me/")) return new Response(html);
+    apiCalls++;
+    await wait;
+    if (url.includes("/token?")) return Response.json({ code: 0, data: { stoken: "sample" } });
+    return Response.json({
+      code: 0,
+      data: { list: [{ file_name: "星际穿越.mkv", file_type: 1, size: 1000 }] },
+    });
+  });
+  const q = { ...film, verify: true };
+  const stream = await worker.fetch(request("/search/stream", q), env, ctx);
   const text = await stream.text();
-  await Promise.all(pending);
   const done = JSON.parse(text.split("event: done\ndata: ")[1]);
   assert.equal(done.mode, "cloudflare");
   assert.equal(done.unique_urls, 1);
   assert.equal(done.pending, 1);
-  const read = async () => (await worker.fetch(request("/search/status", query), env, ctx)).json();
+  const read = async (path = "/search/status") => (await worker.fetch(request(path, q), env, ctx)).json();
+  assert.equal((await read("/search")).pending, 1);
+  assert.equal((await read()).pending, 1);
+  assert.equal(apiCalls, 1);
+  finish();
+  await Promise.all(pending);
   const fresh = await read();
   assert.equal(fresh.cached, true);
   assert.equal(fresh.verified_groups, 1);
+  assert.equal(fresh.items[0].method, "api");
   assert.equal(fresh.pending, 0);
+  assert.equal(apiCalls, 2);
+  assert.equal((await usage(DB)).search.used, 1);
+  assert.equal((await usage(DB)).browser.used, 0);
   await DB.prepare("UPDATE evidence SET due=0").run();
   assert.equal((await read()).verified_groups, 0);
-  await queueChecks(DB, data.items);
-  assert.equal(await reserve(env), undefined);
-  await DB.prepare("UPDATE jobs SET updated=0,value=32").run();
-  assert.equal(await reserve(env), undefined);
+  await DB.prepare("UPDATE jobs SET value=? WHERE id LIKE 'search-%'").bind(limits.search).run();
+  assert.equal(await schedule(env, ctx, d.items), 0);
+  assert.equal((await read()).pending, 0);
   await DB.prepare("UPDATE cache SET until=0").run();
-  assert.equal((await worker.fetch(request("/search/status", query), env, ctx)).status, 404);
+  assert.equal((await worker.fetch(request("/search/status", q), env, ctx)).status, 404);
 });
-
+test(
+  "simultaneous searches acquire each job once and new results do not trigger another call",
+  { skip: !sqlite },
+  async (t) => {
+    const DB = database(),
+      env = { DB },
+      pending = [],
+      ctx = { waitUntil: (p) => pending.push(p) };
+    const d = parseFeed("film", "demo", html);
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({ code: 41011, message: "分享已取消" }, { status: 404 }),
+    );
+    const leases = await Promise.all([schedule(env, ctx, d.items), schedule(env, ctx, d.items)]);
+    assert.equal(leases[0] + leases[1], 1);
+    await Promise.all(pending);
+    assert.equal(await schedule(env, ctx, d.items), 0);
+    assert.equal((await DB.prepare("select state from evidence").first()).state, "expired");
+    assert.equal((await DB.prepare("select count(*) as n from queue").first()).n, 0);
+  },
+);
+test("fair scheduling accounts for each provider's worst-case cost", () => {
+  const list = Array.from({ length: 15 }, (_, i) => ({
+    type: "quark",
+    url: "https://pan.quark.cn/s/example" + i,
+    sources: ["demo"],
+  }));
+  const other = { type: "baidu", url: "https://pan.baidu.com/s/1example", sources: ["demo"] };
+  assert.equal(selectChecks(list).length, 5);
+  const mixed = selectChecks([...list, other]);
+  assert.equal(mixed[1].url, other.url);
+  assert.equal(mixed.length, 4);
+});
+test("only inconclusive dynamic pages can consume browser quota", { skip: !sqlite }, async (t) => {
+  const DB = database(),
+    pending = [],
+    ctx = { waitUntil: (p) => pending.push(p) };
+  const env = {
+    DB,
+    BROWSER: { quickAction: async () => Response.json({ result: [{ results: [{ text: "Example.mp4" }] }] }) },
+  };
+  t.mock.method(globalThis, "fetch", async () => new Response("<html>Loading</html>"));
+  await schedule(env, ctx, [{ type: "xunlei", url: "https://pan.xunlei.com/s/example", sources: ["demo"] }]);
+  await Promise.all(pending);
+  assert.equal((await usage(DB)).browser.used, 0);
+  assert.equal((await DB.prepare("select state from evidence").first()).state, "unknown");
+  await drain(env);
+  assert.equal((await usage(DB)).browser.used, 1);
+  assert.equal((await DB.prepare("select state from evidence").first()).state, "listed");
+});
 test(
   "cloud cron persists cursor, rows, heartbeat and retries without duplicates",
   { skip: !sqlite },
@@ -151,3 +216,16 @@ test(
     assert.equal((await DB.prepare("SELECT count(*) n FROM resources").first()).n, 1);
   },
 );
+test("a rate limited provider cools down without trying a browser", { skip: !sqlite }, async (t) => {
+  const DB = database(),
+    pending = [],
+    ctx = { waitUntil: (p) => pending.push(p) };
+  const env = { DB, BROWSER: { quickAction: () => assert.fail("unexpected retry") } };
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 429 }));
+  const list = parseFeed("film", "demo", html).items;
+  assert.equal(await schedule(env, ctx, list), 1);
+  await Promise.all(pending);
+  assert.equal(await schedule(env, ctx, [{ ...list[0], url: list[0].url + "2" }]), 0);
+  assert.equal((await DB.prepare("SELECT count(*) n FROM queue").first()).n, 0);
+  assert.equal((await usage(DB)).browser.used, 0);
+});
