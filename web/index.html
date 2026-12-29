@@ -7,11 +7,18 @@
     <link rel="icon" href="/logo.svg" />
     <link rel="stylesheet" href="/style.css" />
     <link rel="modulepreload" href="/picks.js" />
+    <link rel="modulepreload" href="/ui.js" />
+    <link rel="modulepreload" href="/library-entry.js" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <header>
       <a href="/" class="brand"><img src="/logo.svg" width="35" height="35" alt="" />SourceScout</a>
+      <nav class="pages" aria-label="站点导航">
+        <a href="#search" aria-current="page"><span>资源</span>搜索</a>
+        <a href="#library"><span>我的</span>知识库</a>
+        <a href="#topics">公开专题</a>
+      </nav>
       <nav aria-label="工具">
         <button type="button" class="icon" id="theme" aria-label="切换深色模式"></button>
         <a
@@ -27,9 +34,10 @@
             />
           </svg>
         </a>
+        <button type="button" id="account" aria-label="登录或注册">登录</button>
       </nav>
     </header>
-    <main>
+    <main id="finder">
       <div class="hero"><img src="/shelf.svg" alt="" width="400" height="182" /></div>
       <form id="form" role="search" autocomplete="off">
         <div id="kinds" role="group" aria-label="资源类别"></div>
@@ -161,5 +169,8 @@
         <div id="empty"></div>
       </section>
     </main>
+    <main id="workspace" hidden></main>
+    <dialog id="editor" aria-labelledby="modalTitle"></dialog>
+    <div id="toast" role="status" hidden></div>
   </body>
 </html>

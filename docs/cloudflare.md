@@ -4,7 +4,9 @@
 
 ## 发布流程
 
-GitHub 仓库的 main 分支触发 Cloudflare Workers Builds。构建命令为 `npm test`，部署命令为 `npx wrangler deploy`。构建器用 Python 下载公开目录，打包过滤后的索引、频道配置和系统入口。部署配置见 [wrangler.jsonc](../wrangler.jsonc)。没有 Go 服务、PanSou、外部数据库或 Tunnel 运行依赖。
+GitHub 仓库的 main 分支触发 Cloudflare Workers Builds。构建命令为 `npm test`，部署命令为 `npx wrangler deploy`。构建器用 Python 下载公开目录，打包过滤后的索引、频道配置和系统入口，用 esbuild 生成按需加载的登录模块。部署配置见 [wrangler.jsonc](../wrangler.jsonc)。
+
+**首次发布账号功能前**，请按[账号与知识库配置](library.md)建表并设置本站的 Supabase Auth。已有 D1 也要执行下面的建表命令，本次新增账号、会话和专题表，无需重建搜索索引。
 
 生产 D1 名为 `sourcescout`，通过 `DB` 绑定。首次创建独立环境时需替换数据库 ID、域名与 Worker 名，先在目标账号执行建表，再发布 Worker。以下语句只创建缺失的表和索引。
 
@@ -53,4 +55,4 @@ SELECT state, count(*) AS fresh FROM evidence WHERE due > unixepoch() GROUP BY s
 SELECT name, latest, oldest, pages, synced, error FROM feeds ORDER BY attempted DESC;
 ```
 
-生产构建不提交数据库、采集内容、缓存、日志或凭据。每个边缘节点对单 IP 每分钟限制 15 次搜索与 180 次读取。定时任务每日清理过期快照、旧热度统计、超过一天的排队任务、超过 90 天的资源及过期超过 30 天的检测记录。
+生产构建不提交数据库、采集内容、缓存、日志或凭据。每个边缘节点对单 IP 每分钟限制 15 次搜索、180 次读取、10 次登录凭据交换和 30 次其他账号或知识库写入。定时任务每日清理过期会话、过期快照、旧热度统计、超过一天的排队任务、超过 90 天的搜索资源及过期超过 30 天的检测记录。个人专题不参与这些清理。

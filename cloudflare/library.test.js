@@ -1,0 +1,360 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "./worker.js";
+import { database, sqlite } from "./test-db.js";
+import { maxItems, collection } from "../web/collection.js";
+import { parseLines, markdown } from "../web/transfer.js";
+import { readFileSync } from "node:fs";
+
+const origin = "https://sourcescout.example";
+const config = {
+  SUPABASE_URL: "https://example.supabase.co",
+  SUPABASE_PUBLISHABLE_KEY: "sb_publishable_local",
+  SUPABASE_PROVIDERS: "email,github,google",
+};
+const owner = "user1",
+  guest = "user2";
+const book = {
+  title: "入门",
+  url: "https://example.com/book?pwd=private-code&id=4#private-fragment",
+  kind: "book",
+  tags: ["基础", "基础"],
+  note: "个人笔记",
+  access_code: "private-code",
+};
+const hidden = { title: "私人链接", url: "https://private.example/", kind: "paper", private: true };
+const draft = { title: "专题", description: "简介", items: [book, hidden], extra: "不得保存" };
+const ref = ({ id, revision }) => ({ id, revision });
+function client(env, cookies = {}) {
+  return async function request(path, body, status = 200, key = owner, headers = {}) {
+    const req = new Request(origin + "/api/" + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        "content-type": "application/json",
+        origin,
+        ...(cookies[key] ? { Cookie: cookies[key] } : {}),
+        ...headers,
+      },
+      body: body && JSON.stringify(body),
+    });
+    const response = await worker.fetch(req, env);
+    const data = await response.json();
+    assert.equal(response.status, status, JSON.stringify(data).slice(0, 300));
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    if (key && response.headers.has("Set-Cookie")) {
+      const cookie = response.headers.get("Set-Cookie");
+      assert.match(cookie, /HttpOnly; Secure; SameSite=Lax/);
+      cookies[key] = cookie.split(";")[0];
+    }
+    return data;
+  };
+}
+const dbTest = (name, fn) =>
+  test(name, { skip: !sqlite }, async (t) => {
+    const DB = database(),
+      cookies = {};
+    const api = client({ DB, ...config }, cookies);
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+      assert.equal(url, config.SUPABASE_URL + "/auth/v1/user");
+      assert.equal(options.headers.apikey, config.SUPABASE_PUBLISHABLE_KEY);
+      assert.equal(options.redirect, "manual");
+      const id = options.headers.Authorization.slice(7);
+      if (id === "invalid") return new Response(null, { status: 401 });
+      return Response.json({
+        id,
+        email: id + "@example.org",
+        email_confirmed_at: id === "pending" ? null : "yesterday",
+        user_metadata: { username: "测试用户" },
+      });
+    });
+    for (const user of [owner, guest]) await api("auth/exchange", { access_token: user }, 200, user);
+    return fn(api, DB, cookies);
+  });
+
+dbTest("private drafts and releases are separate, revocable and owner-scoped", async (api, db) => {
+  const row = await api("library/save", { draft }, 201);
+  assert.equal(row.public_id, null);
+  assert.deepEqual(row.draft.items[0].tags, ["基础"]);
+  assert.doesNotMatch(JSON.stringify(row), /access_code|不得保存|owner/);
+  assert.notEqual((await db.prepare("SELECT owner FROM collections").first()).owner, owner);
+  assert.deepEqual(await api("library"), [row]);
+  assert.deepEqual(await api("library/marks"), [book.url, hidden.url]);
+  assert.deepEqual(await api("library/marks", null, 200, guest), []);
+  assert.deepEqual(await api("library", null, 200, guest), []);
+  await api("topics/" + row.id, null, 404, null);
+  for (const op of ["save", "delete", "publish", "unpublish"])
+    await api("library/" + op, { ...ref(row), draft }, 409, guest);
+  const link = await api("library/publish", ref(row));
+  const url = "topics/" + link.public_id;
+  const view = await api(url, null, 200, null);
+  assert.equal(view.author, "测试用户");
+  assert.ok(!JSON.stringify(view).includes("@example.org"));
+  assert.deepEqual(view.items, [
+    { title: book.title, url: "https://example.com/book?id=4", kind: "book", tags: ["基础"], note: "" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(view), /private|个人笔记|私人链接|owner|revision|draft/);
+  assert.deepEqual((await api("topics")).entries, []);
+  const updated = await api("library/save", { ...ref(link), draft: { ...draft, title: "新版" } });
+  assert.notEqual(updated.revision, updated.published_revision);
+  assert.deepEqual(await api(url), view);
+  await api("library/publish", { ...ref(link), listed: true }, 409);
+  await api("library/delete", ref(row), 409);
+  const listed = await api("library/publish", { ...ref(updated), notes: true, listed: true });
+  assert.equal(listed.public_id, link.public_id);
+  assert.equal(listed.revision, listed.published_revision);
+  assert.equal((await api(url)).items[0].note, "个人笔记");
+  const directory = await api("topics", null, 200, null);
+  assert.equal(directory.entries[0].title, "新版");
+  assert.equal(directory.entries[0].count, 1);
+  for (const q of ["新版", "入门", "基础", "图书", "测试用户"])
+    assert.equal((await api("topics", { q }, 200, null)).entries.length, 1);
+  for (const q of ["私人链接", "个人笔记", "example.org", "example.com", "专题"])
+    assert.equal((await api("topics", { q }, 200, null)).entries.length, 0);
+  assert.doesNotMatch(JSON.stringify(directory), /private|个人笔记|私人链接|owner|revision|draft/);
+  const revoked = await api("library/unpublish", ref(listed));
+  await api(url, null, 404);
+  assert.deepEqual((await api("topics")).entries, []);
+  const next = await api("library/publish", ref(revoked));
+  assert.notEqual(next.public_id, listed.public_id);
+  await api(url, null, 404);
+  await api("library/delete", ref(next));
+  await api("topics/" + next.public_id, null, 404);
+  assert.deepEqual(await api("library"), []);
+});
+
+dbTest("reject invalid data and empty publications, enforce origin and bounds", async (api) => {
+  await api("library", null, 401, null);
+  await api("library/save", { draft }, 403, owner, { origin: "https://another.example" });
+  await api("library/save", { draft }, 400, owner, { "content-type": "text/plain" });
+  for (const change of [
+    { title: " " },
+    { items: Array(maxItems + 1).fill(book) },
+    { items: [book, book] },
+    { items: [{ ...book, kind: "__proto__" }] },
+    { items: [{ ...book, tags: [1] }] },
+    ...["javascript:alert(1)", "data:text/html,hi", "//example.com", "https://a:b@example.com/"].map(
+      (url) => ({ items: [{ ...book, url }] }),
+    ),
+    { title: "a".repeat(180000) },
+  ])
+    await api("library/save", { draft: { ...draft, ...change } }, 400);
+  const row = await api("library/save", { draft: { ...draft, items: [hidden] } }, 201);
+  await api("library/publish", { ...ref(row), draft }, 400);
+  await api("library/publish", { ...ref(row), listed: "yes" }, 400);
+  await api("topics?before=bad", null, 400);
+  await client({ LIBRARY_WRITES: { limit: async () => ({ success: false }) } })(
+    "library/save",
+    { draft },
+    429,
+  );
+  await client({})("topics", null, 503);
+});
+
+dbTest("evidence is bounded to the selected version without fetching private links", async (api, db) => {
+  const saved = await api("library/save", { draft }, 201);
+  const live = await api("library/publish", ref(saved));
+  const path = "library/evidence/" + saved.id;
+  await api(path, null, 404, guest);
+  for (const [url, state, due] of [
+    [book.url, "expired", 1],
+    [hidden.url, "blocked", 1],
+    ["https://example.com/book?id=4", "listed", -1],
+  ]) {
+    await db
+      .prepare("INSERT INTO evidence VALUES(?,?,?,'private details',unixepoch(),unixepoch()+?)")
+      .bind(url, "quark", state, due * 100)
+      .run();
+  }
+  const res = await api(path);
+  assert.equal(res.revision, live.revision);
+  assert.deepEqual(
+    res.evidence.map((i) => i.state),
+    ["expired", "blocked"],
+  );
+  assert.doesNotMatch(JSON.stringify(res), /private|https/);
+  assert.deepEqual((await api("topics/" + live.public_id)).evidence, []);
+  for (const table of ["queue", "heat", "resources"])
+    assert.equal((await db.prepare("SELECT count(*) n FROM " + table).first()).n, 0);
+});
+
+dbTest("directory pagination handles timestamp ties and owner limits", async (api) => {
+  for (let i = 0; i < 30; i++) {
+    const created = await api("library/save", { draft: { ...draft, title: "册" + i } }, 201);
+    await api("library/publish", { ...ref(created), listed: true });
+  }
+  await api("library/save", { draft }, 409);
+  const first = await api("topics");
+  assert.equal(first.entries.length, 24);
+  const second = await api("topics?before=" + first.before);
+  assert.equal(second.before, null);
+  assert.equal(new Set([...first.entries, ...second.entries].map((e) => e.id)).size, 30);
+});
+
+dbTest(
+  "author shelves only include listed releases, even when authors have the same name",
+  async (api, DB) => {
+    const { user } = await api("auth/session");
+    const other = (await api("auth/session", null, 200, guest)).user;
+    assert.equal(user.name, other.name);
+    assert.notEqual(user.shelf_id, other.shelf_id);
+    assert.notEqual(user.id, user.shelf_id);
+    const home = "shelves/" + user.shelf_id;
+    const html = readFileSync(new URL("../web/index.html", import.meta.url));
+    const ASSETS = { fetch: async () => new Response(html) };
+    const page = () => worker.fetch(new Request(origin + "/u/" + user.shelf_id), { DB, ASSETS });
+    const create = (title, key = owner) => api("library/save", { draft: { ...draft, title } }, 201, key);
+    const unlisted = await api("library/publish", ref(await create("仅凭链接可见")));
+    const link = await api("topics/" + unlisted.public_id, null, 200, null);
+    assert.equal(link.shelf_id, undefined);
+    await create("仅本人可见");
+    await api("library/publish", { ...ref(await create("另一位作者", guest)), listed: true }, 200, guest);
+    await api(home, null, 404, null);
+    const first = await api("library/publish", { ...ref(await create("读书笔记")), listed: true });
+    const second = await api("library/publish", { ...ref(await create("入门教程")), listed: true });
+    assert.equal((await api("topics/" + first.public_id, null, 200, null)).shelf_id, user.shelf_id);
+    const updated = await api("library/save", { ...ref(second), draft: { ...draft, title: "未发布的修改" } });
+    await api("auth/profile", { name: "新昵称" });
+    const shelf = await api(home, null, 200, null);
+    assert.equal(shelf.title, "测试用户的知识库");
+    assert.deepEqual(shelf.entries.map((e) => e.title).sort(), ["读书笔记", "入门教程"].sort());
+    const view = await page();
+    assert.equal(view.status, 200);
+    const markup = await view.text();
+    assert.match(markup, /读书笔记/);
+    assert.doesNotMatch(
+      markup,
+      /新昵称|仅凭链接可见|仅本人可见|另一位作者|未发布的修改|私人链接|example.org/,
+    );
+    assert.ok(!markup.includes(user.id));
+    await api("shelves/" + user.id, null, 404, null);
+    await api("library/publish", { ...ref(updated), listed: false });
+    assert.equal((await api(home)).entries.length, 1);
+    await api("library/unpublish", ref(first));
+    await api(home, null, 404, null);
+    assert.equal((await page()).status, 404);
+  },
+);
+
+dbTest("Supabase identities persist over sessions, sign-out and expiry", async (api, db, cookies) => {
+  const { user, config: clientConfig } = await api("auth/session");
+  assert.equal(user.name, "测试用户");
+  assert.deepEqual(clientConfig.providers, ["email", "github", "google"]);
+  assert.deepEqual((await api("auth/session", null, 200, null)).user, null);
+  const otherProject = client({ DB: db, ...config, SUPABASE_URL: "https://other.supabase.co" }, cookies);
+  assert.equal((await otherProject("auth/session")).user, null);
+  await otherProject("library", null, 401);
+  assert.notEqual(user.id, (await api("auth/session", null, 200, guest)).user.id);
+  await api("auth/exchange", { access_token: "invalid" }, 401);
+  await api("auth/exchange", { access_token: "pending" }, 403);
+  await api("auth/profile", { name: "x@y.example" }, 400);
+  await api("auth/profile", { name: "不应该更新" }, 409, owner, { "X-Account": "wrong" });
+  await api("auth/logout-all", {}, 409, owner, { "X-Account": "wrong" });
+  await api("auth/profile", { name: "私人昵称" });
+  await api("library/save", { draft }, 409, owner, { "X-Account": "wrong" });
+  await api("library/save", { draft, owner: guest }, 201);
+  assert.deepEqual(await api("library", null, 200, guest), []);
+  const second = "second";
+  const same = await api("auth/exchange", { access_token: owner }, 200, second);
+  assert.equal(same.user.id, user.id);
+  assert.equal(same.user.name, "私人昵称");
+  assert.equal((await api("library", null, 200, second)).length, 1);
+  assert.notEqual(cookies[owner], cookies[second]);
+  const old = cookies[owner];
+  await api("auth/logout", {});
+  await api("library", null, 401, owner, { cookie: old });
+  await api("auth/logout-all", {}, 200, second);
+  await api("library", null, 401, second);
+  await db.prepare("UPDATE sessions SET expires=0").run();
+  await api("library", null, 401, guest);
+  await api("auth/exchange", { access_token: owner }, 403, owner, { origin: "" });
+});
+
+test("only public provider settings reach clients", async () => {
+  for (const key of ["sb_secret_invalid", "service", ""]) {
+    const api = client({ ...config, SUPABASE_PUBLISHABLE_KEY: key });
+    assert.equal((await api("auth/session")).config, null);
+    await api("auth/exchange", { access_token: "test" }, 503);
+  }
+});
+
+test("callbacks use the site shell and only the configured Auth origin", async () => {
+  const ASSETS = {
+    fetch: async (req) => {
+      assert.equal(req.url, origin + "/");
+      return new Response("site");
+    },
+  };
+  for (const env of [{}, config]) {
+    const response = await worker.fetch(new Request(origin + "/auth/callback?code=example"), {
+      ...env,
+      ASSETS,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
+    const policy = response.headers.get("Content-Security-Policy");
+    assert.ok(policy.endsWith("connect-src 'self'" + (env.SUPABASE_URL ? " " + config.SUPABASE_URL : "")));
+    assert.equal(await response.text(), "site");
+  }
+  assert.deepEqual(await client({})("auth/session"), { user: null, config: null });
+  const emailOnly = client({ ...config, SUPABASE_PROVIDERS: undefined });
+  assert.deepEqual((await emailOnly("auth/session")).config.providers, ["email"]);
+});
+
+dbTest("moving resources is atomic, including conflicts and duplicates", async (api) => {
+  const a = await api("library/save", { draft }, 201);
+  const b = await api("library/save", { draft: { ...draft, items: [book] } }, 201);
+  const other = await api("library/save", { draft }, 201, guest);
+  const transfer = { ...ref(a), destination: ref(b), item: hidden, index: 1 };
+  await api("library/move", { ...transfer, destination: ref(other) }, 409);
+  await api("library/move", { ...transfer, item: book }, 400);
+  const rows = await api("library/move", transfer);
+  assert.deepEqual(
+    rows.find((r) => r.id === a.id).draft.items.map((i) => i.title),
+    [book.title],
+  );
+  assert.deepEqual(
+    rows.find((r) => r.id === b.id).draft.items.map((i) => i.title),
+    [hidden.title, book.title],
+  );
+  await api("library/move", transfer, 409);
+  assert.deepEqual(new Set(await api("library")), new Set(rows));
+});
+
+test("bulk paste validates lines and skips duplicates, Markdown preserves notes as text", () => {
+  const src =
+    "标题 https://example.org/a\n- [文章](https://example.org/b)\nhttps://example.org/a\nhttps://private.example";
+  const { items, duplicates } = parseLines(src, [hidden]);
+  assert.equal(duplicates, 2);
+  assert.deepEqual(
+    items.map((i) => i.title),
+    ["标题", "文章"],
+  );
+  assert.throws(() => parseLines("abc\njavascript:test", []), /1、2/);
+  const doc = collection({ ...draft, items: [{ ...book, note: "![a](x)\n<img>" }] });
+  const md = markdown(doc);
+  assert.ok(md.includes("## [入门](<" + book.url + ">)"));
+  assert.ok(!md.includes("![") && !md.includes("<img>"));
+});
+
+dbTest("link previews use only a live publication and encode text in HTML and metadata", async (api, DB) => {
+  const title = '专题 "A" & <B> $&';
+  const description = "书籍</template>\n第二行";
+  const saved = await api("library/save", { draft: { ...draft, title, description } }, 201);
+  const release = await api("library/publish", ref(saved));
+  const html = readFileSync(new URL("../web/index.html", import.meta.url));
+  const ASSETS = { fetch: async () => new Response(html) };
+  const fetchPage = () => worker.fetch(new Request(origin + "/s/" + release.public_id), { DB, ASSETS });
+  const view = await fetchPage();
+  assert.equal(view.status, 200);
+  assert.equal(view.headers.get("Cache-Control"), "no-store");
+  assert.match(view.headers.get("X-Robots-Tag"), /noindex/);
+  const content = await view.text();
+  assert.ok(content.includes("专题 &quot;A&quot; &amp; &lt;B&gt; $&"));
+  assert.ok(content.includes("书籍&lt;/template&gt;"));
+  assert.doesNotMatch(content, /个人笔记|私人链接|private-code|private-fragment|user1@example.org/);
+  await api("library/unpublish", ref(release));
+  const after = await fetchPage();
+  assert.equal(after.status, 404);
+  assert.doesNotMatch(await after.text(), /书籍|入门/);
+});

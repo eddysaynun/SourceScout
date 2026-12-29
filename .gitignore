@@ -24,3 +24,4 @@ testdata/reference.json
 node_modules/
 .dev.vars*
 cloudflare/generated/
+web/generated/

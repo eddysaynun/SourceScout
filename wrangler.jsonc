@@ -2,11 +2,12 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "sourcescout",
   "build": {
-    "command": "python3 scripts/cloud_index.py"
+    "command": "npm run build"
   },
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
+  "keep_vars": true,
   "preview_urls": false,
   "routes": [
     {
@@ -20,6 +21,19 @@
     "run_worker_first": true
   },
   "ratelimits": [
+    {
+      "name": "LOGINS",
+      "namespace_id": "1877804",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "LIBRARY_WRITES",
+      "namespace_id": "1877803",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    },
     {
       "name": "SEARCHES",
       "namespace_id": "1877801",

@@ -4,9 +4,15 @@
   "type": "module",
   "scripts": {
     "test": "npm run build && node --test cloudflare/*.test.js",
-    "build": "python3 scripts/cloud_index.py",
-    "dev": "wrangler dev",
+    "build": "python3 scripts/cloud_index.py && esbuild scripts/auth-client.js --bundle --minify --format=esm --outfile=web/generated/auth.js",
+    "dev": "wrangler dev --local --host 127.0.0.1 --compatibility-date 2026-07-28",
     "deploy": "wrangler deploy"
   },
-  "devDependencies": { "wrangler": "4.113.0" }
+  "devDependencies": {
+    "esbuild": "^0.28.1",
+    "wrangler": "4.113.0"
+  },
+  "dependencies": {
+    "@supabase/auth-js": "^2.121.0"
+  }
 }

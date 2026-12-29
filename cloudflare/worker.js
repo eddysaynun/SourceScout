@@ -1,5 +1,8 @@
+import { topicPage } from "./topic-page.js";
+import { settings } from "./auth.js";
 import { allowed, catalog } from "./common.js";
 import { info, record, search } from "./native.js";
+import { library } from "./library.js";
 import { tick } from "./feeds.js";
 
 const api = new Map([
@@ -206,13 +209,20 @@ export default {
   scheduled: tick,
   async fetch(req, env, ctx) {
     const path = new URL(req.url).pathname;
+    if (path.startsWith("/api/")) return library(req, env);
     if (api.has(path)) return handle(req, env, path, ctx);
     if (!["GET", "HEAD"].includes(req.method)) return json({ error: "method not allowed" }, 405);
-    const asset = await env.ASSETS.fetch(req);
+    const callback = path === "/auth/callback";
+    const asset = /^\/(s|u)\//.test(path)
+      ? await topicPage(req, env, path)
+      : await env.ASSETS.fetch(callback ? new Request(new URL("/", req.url), req) : req);
+    const authURL = settings(env, new URL(req.url))?.url;
     const response = new Response(asset.body, asset);
+    if (callback) response.headers.set("Cache-Control", "no-store");
     response.headers.set(
       "Content-Security-Policy",
-      "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'",
+      "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; connect-src 'self'" +
+        (authURL ? " " + authURL : ""),
     );
     response.headers.set("Referrer-Policy", "no-referrer");
     response.headers.set("X-Content-Type-Options", "nosniff");

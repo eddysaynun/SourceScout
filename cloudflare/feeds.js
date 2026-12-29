@@ -305,6 +305,7 @@ async function rollup(db) {
 async function cleanup(db) {
   const t = now();
   await db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires<=?").bind(t),
     db.prepare("DELETE FROM cache WHERE until<?").bind(t),
     db.prepare("DELETE FROM heat WHERE day<?").bind(Math.floor(t / 86400) - 6),
     db

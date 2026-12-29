@@ -1,53 +1,7 @@
 import { picks } from "./picks.js";
+import { $, el, icon } from "./ui.js";
+import { openLibrary, bookmark, syncBookmarks, initAccount } from "./library-entry.js";
 
-const $ = (id) => document.getElementById(id);
-const paths = {
-  film: "M3 4h18v16H3z M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4M7 12h10",
-  book: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
-  software: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-  paper: "M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h6",
-  model: "M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5",
-  refresh: "M20 7V3m0 4h-4M4 17v4m0-4h4M20 7a9 9 0 0 0-16 2m0 8a9 9 0 0 0 16-2",
-  chart: "M4 19V13m6 6V9m6 10V5m5 14H2",
-  rising: "M3 17l6-6 4 4 8-9m-6 0h6v6",
-  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
-  options:
-    "M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
-  moon: "M20.5 14a9 9 0 0 1-10.6-11A9.2 9.2 0 1 0 20.5 14Z",
-  sun: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5",
-  pass: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6",
-  fail: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9l6 6m0-6-6 6",
-  wait: "M21 12a9 9 0 1 1-9-9",
-  info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7v.3",
-  open: "M14 3h7v7M21 3 10 14M18 14v6H4V6h6",
-  copy: "M8 8h13v13H8zM4 15H3V3h12v1",
-};
-function icon(name, size = 18) {
-  const ns = "http://www.w3.org/2000/svg",
-    svg = document.createElementNS(ns, "svg"),
-    path = document.createElementNS(ns, "path");
-  Object.entries({
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": 1.8,
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-    "aria-hidden": true,
-  }).forEach(([k, v]) => svg.setAttribute(k, v));
-  path.setAttribute("d", paths[name]);
-  svg.append(path);
-  if (name === "wait") svg.classList.add("spin");
-  return svg;
-}
-function el(tag, text, cls) {
-  const n = document.createElement(tag);
-  if (text) n.textContent = text;
-  if (cls) n.className = cls;
-  return n;
-}
 const kinds = {
   film: ["影视", "输入电影或剧集名称"],
   book: ["图书", "输入书名"],
@@ -172,10 +126,12 @@ function theme(dark) {
   $("theme").replaceChildren(icon(dark ? "sun" : "moon", 20));
   $("theme").setAttribute("aria-label", dark ? "切换浅色模式" : "切换深色模式");
 }
-theme(localStorage.getItem("theme") === "dark");
+let dark = false;
+try { dark = localStorage.getItem("theme") === "dark"; } catch {}
+theme(dark);
 $("theme").onclick = () => {
   theme(document.documentElement.dataset.theme !== "dark");
-  localStorage.setItem("theme", document.documentElement.dataset.theme);
+  try { localStorage.setItem("theme", document.documentElement.dataset.theme); } catch {}
 };
 $("lens").append(icon("search", 23));
 $("options").append(icon("options", 21));
@@ -391,6 +347,7 @@ function row(v, article, { size, formats }, [label, tone]) {
   title.onclick = () => {
     detail.hidden = !detail.hidden;
     article.dataset.open = detail.hidden ? "no" : "yes";
+    if (!detail.hidden) showQuality();
     title.setAttribute("aria-expanded", String(!detail.hidden));
   };
   const src = el("span", source(v), "source");
@@ -404,24 +361,20 @@ function row(v, article, { size, formats }, [label, tone]) {
   detail.append(el("p", "来源　" + evidence));
   const reason = reasons[v.reason] || detailText[v.state];
   if (reason) detail.append(el("p", reason));
-  const scored = v.sources.filter((n) => quality[n]);
-  if (scored.length)
-    detail.append(
-      el(
-        "p",
-        scored
-          .map(
-            (n) =>
-              provider(n) +
-              "　来源评分 " +
-              quality[n].score +
-              " / 100（" +
-              quality[n].samples +
-              " 条检测）",
-          )
-          .join("　"),
-      ),
-    );
+  const score = el("p");
+  score.hidden = true;
+  detail.append(score);
+  async function showQuality() {
+    await loadQuality();
+    const scored = v.sources.filter((n) => quality[n]);
+    if (scored.length) {
+      score.textContent = scored.map((n) =>
+        provider(n) + "　来源评分 " + quality[n].score + " / 100（" + quality[n].samples + " 条检测）"
+      ).join("　");
+      score.hidden = false;
+    }
+  }
+  if (!detail.hidden) showQuality();
   if (v.checked_at) {
     const at = new Date(v.checked_at * 1000).toLocaleString("zh-CN");
     const time = v.check_ms > 0 ? (v.check_ms / 1000).toFixed(1) + " 秒" : "";
@@ -471,6 +424,15 @@ function row(v, article, { size, formats }, [label, tone]) {
       tools.append(link);
     }
     detail.append(el("p", v.url));
+  }
+  if (/^https?:\/\//i.test(v.url)) {
+    let url;
+    try { url = new URL(v.url); } catch {}
+    if (url && !url.username && !url.password) {
+      // Never turn a raw share URL with a passcode into a public title.
+      const name = labelText === v.url ? url.hostname : labelText;
+      tools.prepend(bookmark(url.href, name, kind));
+    }
   }
   article.replaceChildren(line, detail);
 }
@@ -814,6 +776,7 @@ $("form").onsubmit = async (ev) => {
     $("q").reportValidity();
     return;
   }
+  syncBookmarks();
   const requested = channels(),
     official = requested.includes("official");
   if (official && kind === "model" && !/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?$/.test(q)) {
@@ -970,14 +933,67 @@ $("clearHot").onclick = async () => {
 $("fresh").querySelector("strong").prepend(icon("pass", 16));
 $("discover").querySelectorAll("h2")[1].prepend(icon("rising", 20));
 $("discover").querySelector(".boards").hidden = false;
-refreshHome();
-fetch("/quality")
-  .then((r) => (r.ok ? r.json() : {}))
-  .then((data) => {
-    quality = data;
-  })
-  .catch(() => {});
+let qualityRequest;
+function loadQuality() {
+  return (qualityRequest ??= fetch("/quality")
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((data) => {
+      quality = data;
+    })
+    .catch(() => {
+      qualityRequest = null;
+    }));
+}
+
+let searchScroll = 0;
+function route() {
+  const share = /^\/(s|u)\//.test(location.pathname);
+  if (share && location.hash) {
+    $("sharedTopic")?.remove();
+    history.replaceState(null, "", "/" + location.hash);
+  }
+  const section = location.hash.slice(1).split("/")[0] || (share ? "topic" : "search");
+  const library = section === "library";
+  const publicPage = section === "topics" || section === "topic" || section === "shelf";
+  const search = !library && !publicPage;
+  for (const a of document.querySelectorAll(".pages a")) {
+    if (a.hash === (search ? "#search" : library ? "#library" : "#topics"))
+      a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  if (!search && !$("finder").hidden) searchScroll = window.scrollY;
+  $("finder").hidden = !search;
+  $("workspace").hidden = search;
+  if (!search) {
+    window.scrollTo(0, 0);
+    openLibrary();
+    return;
+  }
+  $("workspace").replaceChildren();
+  document.title = "SourceScout · 资源搜索";
+  window.scrollTo(0, searchScroll);
+  if (!homeData) refreshHome();
+  if (rows.size) syncBookmarks();
+}
+window.addEventListener("hashchange", route);
+initAccount();
+route();
 setInterval(() => {
-  if (!$("results").hidden || document.hidden) return;
+  if ($("finder").hidden || !$("results").hidden || document.hidden) return;
   refreshHome();
 }, 60000);
+
+// A replacement search is opt-in. Leave the suggested title editable before
+// sending it to any providers or recording a public search.
+document.addEventListener("findresource", ({ detail }) => {
+  reset();
+  selectKind(detail.kind);
+  defaultChannels();
+  $("aliases").value = "";
+  $("q").value = detail.title.slice(0, 160);
+  flagOptions();
+  requestAnimationFrame(() => {
+    $("q").select();
+    window.scrollTo(0, 0);
+  });
+});

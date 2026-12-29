@@ -50,7 +50,6 @@ import { classify } from "./checks.js";
 import { schedule, drain, usage, selectChecks, limits, queueChecks } from "./scheduler.js";
 import { parseFeed, saveResources, tick } from "./feeds.js";
 import { merge, share, now } from "./common.js";
-import { readFileSync } from "node:fs";
 
 test("reject unsupported channels, invalid kinds and deceptive hosts", async () => {
   for (const extra of [{ channels: ["vpc"] }, { kind: ["film"] }, { kind: "__proto__" }])
@@ -79,24 +78,7 @@ test("only matching files can pass", () => {
 });
 
 // Use the actual schema and SQL, without requiring credentials for the production database.
-const sqlite = await import("node:sqlite").catch(() => null);
-function database() {
-  const sql = new sqlite.DatabaseSync(":memory:");
-  sql.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
-  return {
-    prepare(text) {
-      const p = sql.prepare(text);
-      const stmt = (...params) => ({
-        bind: stmt,
-        first: async () => p.get(...params),
-        all: async () => ({ results: p.all(...params) }),
-        run: async () => p.run(...params),
-      });
-      return stmt();
-    },
-    batch: (arr) => Promise.all(arr.map((s) => s.all())),
-  };
-}
+import { sqlite, database } from "./test-db.js";
 test("stream, cache, public HTTP, expiry and independent budgets", { skip: !sqlite }, async (t) => {
   const DB = database(),
     pending = [];
