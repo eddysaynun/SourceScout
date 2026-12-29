@@ -6,7 +6,6 @@ const paths = {
   software: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   paper: "M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h6",
   model: "M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5",
-  linux: "M2 3h20v15H2zM8 22h8M12 18v4M6 8l3 2.5L6 13M12 13h5",
   refresh: "M20 7V3m0 4h-4M4 17v4m0-4h4M20 7a9 9 0 0 0-16 2m0 8a9 9 0 0 0 16-2",
   chart: "M4 19V13m6 6V9m6 10V5m5 14H2",
   rising: "M3 17l6-6 4 4 8-9m-6 0h6v6",
@@ -49,12 +48,11 @@ function el(tag, text, cls) {
   return n;
 }
 const kinds = {
-  film: ["影视", "输入电影或剧集名称", "流浪地球", "星际穿越", "瘴气营地的青春性事与死亡"],
-  book: ["图书", "输入书名", "三体", "红楼梦", "动手学深度学习"],
-  software: ["软件", "输入软件名或 GitHub 仓库", "obsproject/obs-studio", "firefox", "vlc"],
-  paper: ["论文", "输入完整论文标题", "Attention Is All You Need", "Deep Learning"],
-  model: ["AI 模型", "输入模型名或组织名/模型名", "Qwen/Qwen3.5", "openai/whisper-small"],
-  linux: ["系统", "输入 Ubuntu 版本号和类型", "Ubuntu 24.04 desktop", "Ubuntu 24.04 server"],
+  film: ["影视", "输入电影或剧集名称"],
+  book: ["图书", "输入书名"],
+  software: ["软件", "输入软件、系统或仓库名"],
+  paper: ["论文", "输入完整论文标题"],
+  model: ["AI 模型", "输入模型名或组织名/模型名"],
 };
 const suggestedAliases = {
   红楼梦: "紅樓夢",
@@ -80,7 +78,12 @@ const providerNames = {
   crossref: "Crossref",
   huggingface: "Hugging Face",
   modelscope: "ModelScope",
-  ubuntu: "Ubuntu",
+  systems: "系统官网",
+  "public:casks": "Homebrew 目录",
+  "public:papers": "每日论文",
+  "public:gutenberg": "古登堡计划",
+  "public:downloads": "Hugging Face 热门",
+  "public:newmodels": "Hugging Face 更新",
   reference: "历史记录",
 };
 const channelNames = new Map([
@@ -145,6 +148,10 @@ const reasons = {
   "host not on probe allowlist": "此主机不在检测范围内。",
 };
 let kind = "film",
+  categoryChosen = false,
+  homeData = {},
+  systemPicks = false,
+  rotation = 0,
   current = null,
   watching = null,
   rows = new Map(),
@@ -239,17 +246,11 @@ function selectKind(k) {
   }
   for (const b of $("kinds").children) b.setAttribute("aria-pressed", String(b.dataset.id === k));
   $("q").placeholder = kinds[k][1];
-  $("examples").replaceChildren(el("span", "试试"));
-  for (const text of kinds[k].slice(2)) {
-    const b = el("button", text);
-    b.type = "button";
-    b.onclick = () => {
-      $("q").value = text;
-      $("aliases").value = suggestedAliases[text] || "";
-      flagOptions();
-      $("form").requestSubmit();
-    };
-    $("examples").append(b);
+  if (categoryChosen) {
+    rotation = 0;
+    systemPicks = false;
+    showPicks();
+    showHome(homeData);
   }
 }
 for (const [k, [title]] of Object.entries(kinds)) {
@@ -258,8 +259,9 @@ for (const [k, [title]] of Object.entries(kinds)) {
   b.type = "button";
   b.append(icon(k), title);
   b.onclick = () => {
+    if (kind === k && !$("results").hidden) reset();
+    categoryChosen = true;
     selectKind(k);
-    $("examples").hidden = false;
   };
   $("kinds").append(b);
 }
@@ -305,9 +307,8 @@ const extensions = {
   film: ["MP4", "MKV", "AVI", "MOV", "M4V", "WEBM", "TS"],
   book: ["PDF", "EPUB", "MOBI", "AZW3", "DJVU"],
   paper: ["PDF"],
-  software: ["DMG", "PKG", "EXE", "DEB", "RPM", "MSI", "APPIMAGE"],
+  software: ["DMG", "PKG", "EXE", "DEB", "RPM", "MSI", "APPIMAGE", "TORRENT", "ISO"],
   model: ["GGUF", "SAFETENSORS"],
-  linux: ["TORRENT", "ISO"],
 };
 function ext(name) {
   return name.match(/\.([a-z0-9]{1,12})$/i)?.[1].toUpperCase();
@@ -338,7 +339,7 @@ function dimensions(v) {
   const main = matches.length ? matches : files;
   const formats = [...new Set(main.map((f) => ext(f.name)).filter(Boolean))];
   if (!formats.length) {
-    const fallback = { reading: "网页", pdf: "PDF", torrent: "TORRENT", magnet: "MAGNET", ed2k: "ED2K" }[
+    const fallback = { reading: "网页", pdf: "PDF", iso: "ISO", torrent: "TORRENT", magnet: "MAGNET", ed2k: "ED2K" }[
       v.type
     ];
     const format = fallback || (v.type === "installer" && ext(v.url.split("?")[0]));
@@ -380,7 +381,7 @@ function row(v, article, { size, formats }, [label, tone]) {
   glyph.append(icon(kind, 19));
   const labelText = (v.title || v.folder || v.url).replace(/^夸克网盘[丨|]/, "");
   const titleText = el("span", labelText);
-  if (v.type === "catalog") titleText.append(el("small", v.url.split("/").slice(-1)[0]));
+  if (v.type === "catalog" && v.url.includes("wikidata.org/")) titleText.append(el("small", v.url.split("/").slice(-1)[0]));
   title.append(glyph, titleText);
   title.title = "查看文件与来源";
   const state = el("span", "", `state ${tone}`);
@@ -426,6 +427,7 @@ function row(v, article, { size, formats }, [label, tone]) {
     );
   if (v.checked_at)
     detail.append(el("p", "上次检测　" + new Date(v.checked_at * 1000).toLocaleString("zh-CN")));
+  if (v.access_code) detail.append(el("p", "访问码　" + v.access_code));
   if (v.folder) detail.append(el("p", v.folder));
   if (v.files?.length) {
     const list = el("ul");
@@ -442,16 +444,17 @@ function row(v, article, { size, formats }, [label, tone]) {
   const https = /^https:\/\//i.test(v.url);
   if (https || v.type === "magnet" || v.type === "ed2k") {
     const copy = el("button", "", "icon");
-    copy.title = "复制链接";
+    const text = v.access_code ? v.url + " 访问码 " + v.access_code : v.url;
+    copy.title = v.access_code ? "复制链接和访问码" : "复制链接";
     copy.setAttribute("aria-label", copy.title);
     copy.append(icon("copy", 17));
     copy.onclick = async () => {
       try {
-        await navigator.clipboard.writeText(v.url);
+        await navigator.clipboard.writeText(text);
         copy.replaceChildren(icon("pass"));
         setTimeout(() => copy.replaceChildren(icon("copy", 17)), 1400);
       } catch {
-        window.prompt("复制链接", v.url);
+        window.prompt(copy.title, text);
       }
     };
     tools.append(copy);
@@ -762,17 +765,12 @@ $("form").onsubmit = async (ev) => {
     $("q").reportValidity();
     return;
   }
-  if (official && kind === "linux" && !/\b\d{2}\.\d{2}\b/.test(q)) {
-    $("q").setCustomValidity("请输入 Ubuntu 版本，例如 Ubuntu 24.04");
-    $("q").reportValidity();
-    return;
-  }
   watching?.abort();
   current?.abort();
   const controller = new AbortController();
   current = controller;
   started = {
-    q: kind === "linux" && official && !/ubuntu/i.test(q) ? "Ubuntu " + q : q,
+    q,
     kind,
     channels: requested,
     aliases,
@@ -802,26 +800,49 @@ $("form").onsubmit = async (ev) => {
 };
 
 const picks = {
-  film: ["星际穿越", "流浪地球", "现在就出发", "西游记"],
-  book: ["动手学深度学习", "红楼梦", "三国演义", "水浒传"],
-  software: ["obsproject/obs-studio", "firefox", "vlc", "iterm2"],
-  paper: [
-    "Attention Is All You Need",
-    "Deep Residual Learning for Image Recognition",
-    "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
-    "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
+  film: [
+    "星际穿越", "现在就出发", "流浪地球", "死神来了", "西游记", "指环王", "哈尔的移动城堡", "盗梦空间",
+    "肖申克的救赎", "千与千寻", "阿凡达", "三体", "楚门的世界", "大明王朝1566", "疯狂动物城", "火星救援",
+    "瘴气营地的青春性事与死亡", "沙丘", "宇宙探索编辑部", "寻梦环游记", "机器人总动员", "漫长的季节", "甄嬛传", "地球脉动",
   ],
-  model: ["Qwen/Qwen3.5", "openai/whisper-small", "google/gemma", "deepseek-ai/DeepSeek-R1"],
-  linux: ["Ubuntu 24.04 desktop", "Ubuntu 24.04 server", "Ubuntu 22.04 desktop", "Ubuntu 22.04 server"],
+  book: [
+    "动手学深度学习", "红楼梦", "三体", "活着", "百年孤独", "挪威的森林", "西游记", "史记",
+    "水浒传", "三国演义", "小王子", "傲慢与偏见", "人类简史", "追风筝的人", "围城", "局外人",
+    "月亮与六便士", "呐喊", "乡土中国", "平凡的世界", "苏菲的世界", "海底两万里", "时间简史", "Pride and Prejudice",
+  ],
+  software: [
+    "obsproject/obs-studio", "firefox", "vlc", "iterm2", "blender", "krita", "visual-studio-code", "docker-desktop",
+    "gimp", "inkscape", "libreoffice", "zotero", "calibre", "handbrake", "iina", "audacity",
+    "orbstack", "raycast", "obsidian", "wireshark", "brave-browser", "git-credential-manager", "notion", "sublime-text",
+  ],
+  systems: [
+    "Debian", "Arch Linux", "Fedora", "Ubuntu 24.04 desktop", "Windows 11", "macOS", "Linux Mint", "openSUSE",
+    "FreeBSD", "AlmaLinux", "Rocky Linux", "Windows 10", "Ubuntu 24.04 server", "Fedora Server", "Ubuntu 22.04 desktop", "Ubuntu 22.04 server",
+  ],
+  paper: [
+    "Attention Is All You Need", "Deep Residual Learning for Image Recognition", "Denoising Diffusion Probabilistic Models",
+    "Generative Adversarial Nets", "Adam: A Method for Stochastic Optimization", "Language Models are Few-Shot Learners",
+    "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
+    "Auto-Encoding Variational Bayes", "Playing Atari with Deep Reinforcement Learning", "Deep Learning", "Scaling Laws for Neural Language Models",
+    "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models", "LoRA: Low-Rank Adaptation of Large Language Models",
+    "Learning Transferable Visual Models From Natural Language Supervision", "The Illustrated Transformer",
+    "Segment Anything", "Neural Ordinary Differential Equations",
+  ],
+  model: [
+    "Qwen/Qwen3.5", "openai/whisper-small", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-7B-Instruct",
+    "google/gemma-2-2b-it", "BAAI/bge-m3", "Qwen/Qwen3-8B", "openai/whisper-large-v3",
+    "google-bert/bert-base-uncased", "openai/clip-vit-base-patch32", "FacebookAI/roberta-base", "mistralai/Mistral-7B-Instruct-v0.3",
+    "Qwen/Qwen3-Embedding-0.6B", "deepseek-ai/DeepSeek-V3", "sentence-transformers/all-MiniLM-L6-v2",
+    "facebook/bart-large-cnn", "google/flan-t5-base", "BAAI/bge-small-zh-v1.5",
+  ],
 };
-let quality = {},
-  rotation = 0;
+let quality = {};
 function shortcut(v) {
   const btn = el("button");
   btn.type = "button";
   btn.title = v.title;
   btn.onclick = () => {
-    selectKind(v.kind);
+    selectKind(v.kind === "linux" ? "software" : v.kind);
     defaultChannels();
     if (v.channel) {
       selected.clear();
@@ -837,19 +858,37 @@ function shortcut(v) {
   return btn;
 }
 function showPicks() {
+  if (!categoryChosen) return;
+  const type = kind === "software" && systemPicks ? "systems" : kind;
+  $("recommendations").hidden = false;
+  $("pickTitle").textContent = kinds[kind][0] + "推荐";
+  $("softwareKinds").hidden = kind !== "software";
+  for (const btn of $("softwareKinds").children) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.type === type));
+  }
+  const choices = picks[type];
+  const long = kind === "paper" || kind === "model";
+  $("picks").classList.toggle("long", long);
+  const count = long ? 6 : 8;
+  const start = (rotation * count) % choices.length;
   $("picks").replaceChildren(
-    ...Object.entries(picks).map(([type, choices]) => {
-      const v = { kind: type, title: choices[rotation % choices.length] };
-      const btn = shortcut(v);
-      btn.dataset.kind = type;
-      const glyph = el("span", "", "art");
-      glyph.append(icon(type, 20));
-      btn.append(glyph, el("small", kinds[type][0]), el("span", v.title, "pickTitle"));
+    ...choices.slice(start, start + count).map((title) => {
+      const btn = shortcut({ kind, title });
+      btn.dataset.kind = kind;
+      btn.append(el("span", title, "pickTitle"));
       return btn;
     }),
   );
 }
+for (const btn of $("softwareKinds").children) {
+  btn.onclick = () => {
+    systemPicks = btn.dataset.type === "systems";
+    rotation = 0;
+    showPicks();
+  };
+}
 function showHome(data) {
+  homeData = data;
   const hot = (data.trending || []).slice(0, 6);
   $("clearHot").hidden = !hot.length;
   $("hotList").replaceChildren(
@@ -868,7 +907,7 @@ function showHome(data) {
     empty.append(icon("chart", 30), el("span", "暂无站内搜索记录"));
     $("hotList").append(empty);
   }
-  const fresh = (data.ready || []).slice(0, 5);
+  const fresh = categoryChosen ? (data.ready || []).filter((v) => v.kind === kind).slice(0, 5) : [];
   $("fresh").hidden = !fresh.length;
   $("freshList").replaceChildren(
     ...fresh.map((v) => {

@@ -63,7 +63,6 @@
             >别名<input id="aliases" placeholder="多个别名用逗号分隔" maxlength="260"
           /></label>
         </div>
-        <div id="examples" hidden></div>
       </form>
       <section id="discover" aria-label="发现资源">
         <div id="fresh" hidden>
@@ -71,9 +70,13 @@
           <div id="freshList"></div>
         </div>
         <div class="boards">
-          <section>
+          <section id="recommendations" hidden>
             <div class="boardTitle">
-              <h2>分类推荐</h2>
+              <h2 id="pickTitle"></h2>
+              <div id="softwareKinds" hidden>
+                <button type="button" data-type="software">应用</button>
+                <button type="button" data-type="systems">操作系统</button>
+              </div>
               <button id="cycle" type="button">换一批</button>
             </div>
             <div id="picks"></div>

@@ -3,13 +3,22 @@ import concurrent.futures
 import html
 import json
 import os
+import sys
 from pathlib import Path
 import re
 import tempfile
+from time import monotonic
 from urllib.parse import quote
 from urllib.request import urlopen
 
 DEST = Path(__file__).resolve().parents[1] / ".catalogs"
+PUBLIC = {
+    "downloads": "https://huggingface.co/api/models?sort=downloads&limit=500",
+    "newmodels": "https://huggingface.co/api/models?sort=lastModified&limit=200",
+    "papers": "https://huggingface.co/api/daily_papers?limit=100",
+    "gutenberg": "https://www.gutenberg.org/browse/scores/top",
+    "casks": "https://formulae.brew.sh/api/cask.json",
+}
 SOURCES = {
     "scenlinx/pan-resources": ["01_综合", "02_综艺", "03_动漫", "04_软件游戏", "05_纪录片",
                                "07_教程学习", "08_怀旧剧场", "09_海外剧场"],
@@ -49,17 +58,33 @@ def parse(text):
                 yield {"title": title, "url": link}
 
 
+def fetch(url, limit, deadline):
+    # A per-socket timeout alone does not bound a slow, continuous transfer.
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("index deadline exceeded")
+    data = bytearray()
+    with urlopen(url, timeout=min(20, remaining)) as response:
+        while True:
+            chunk = response.read1(64 << 10)
+            if monotonic() > deadline:
+                raise TimeoutError("index deadline exceeded")
+            if not chunk:
+                return data
+            data.extend(chunk)
+            if len(data) > limit:
+                raise ValueError("oversized index")
+
+
 def refresh(repo):
+    deadline = monotonic() + 90
     dest = DEST / (repo.split("/")[0] + ".jsonl")
     seen = set()
     with tempfile.NamedTemporaryFile(dir=DEST, delete=False, mode="w", encoding="utf8") as output:
         try:
             for path in SOURCES[repo]:
                 url = f"https://raw.githubusercontent.com/{repo}/main/{quote(path)}.md"
-                with urlopen(url, timeout=20) as response:
-                    data = response.read(LIMIT + 1)
-                if len(data) > LIMIT:
-                    raise ValueError("oversized document")
+                data = fetch(url, LIMIT, deadline)
                 rows = list(parse(data.decode("utf-8-sig")))
                 if not rows:
                     raise ValueError(f"unrecognized catalog: {path}")
@@ -78,15 +103,52 @@ def refresh(repo):
     return len(seen)
 
 
+def public_rows(source, text):
+    if source == "gutenberg":
+        for num, title in re.findall(r'href="/ebooks/([0-9]+)">([^<]+)', text):
+            title = re.sub(r"\s+\([0-9]+\)$", "", html.unescape(title)).strip()
+            yield "book", title, "https://www.gutenberg.org/ebooks/" + num
+        return
+    for v in json.loads(text):
+        if source == "papers":
+            paper = v.get("paper", {})
+            if paper.get("id") and v.get("title"):
+                yield "paper", v["title"], "https://arxiv.org/pdf/" + paper["id"]
+        elif source == "casks":
+            if not v.get("disabled") and not v.get("deprecated") and v.get("token"):
+                title = " ".join([v["token"], *v.get("name", [])])
+                yield "software", title, "https://formulae.brew.sh/cask/" + v["token"]
+        elif v.get("id") and not v.get("private"):
+            yield "model", v["id"], "https://huggingface.co/" + v["id"]
+
+
+def refresh_public(name):
+    raw = fetch(PUBLIC[name], 40 << 20, monotonic() + 90)
+    rows = {}
+    for kind, title, url in public_rows(name, raw.decode()):
+        if title and len(title) <= 420:
+            rows[url] = dict(kind=kind, title=title, url=url)
+    if not rows:
+        raise ValueError("empty public index")
+    with tempfile.NamedTemporaryFile(dir=DEST, delete=False, mode="w", encoding="utf8") as out:
+        for row in rows.values():
+            print(json.dumps(row, ensure_ascii=False), file=out)
+    os.replace(out.name, DEST / (name + ".jsonl"))
+    return len(rows)
+
+
 if __name__ == "__main__":
-    DEST.mkdir(mode=0o700, exist_ok=True)
+    if len(sys.argv) > 1:
+        DEST = Path(sys.argv[1]).resolve()
+    DEST.mkdir(mode=0o700, exist_ok=True, parents=True)
     failed = False
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
-        jobs = {repo: pool.submit(refresh, repo) for repo in SOURCES}
+        jobs = {repo: pool.submit(refresh_public, repo) for repo in PUBLIC}
+        jobs.update({repo: pool.submit(refresh, repo) for repo in SOURCES})
         for repo, task in jobs.items():
             try:
                 print(repo, task.result(), flush=True)
             except Exception as error:
-                print(repo, "refresh failed, keeping previous index:", error)
+                print(repo, "refresh failed, keeping previous index:", error, flush=True)
                 failed = True
     raise SystemExit(int(failed))

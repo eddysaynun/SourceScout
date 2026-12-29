@@ -44,6 +44,7 @@ func openStore(path string) (*store, error) {
 	_, err = db.Exec(`
  CREATE TABLE IF NOT EXISTS interest(kind TEXT,term TEXT,title TEXT,at INTEGER);
  CREATE INDEX IF NOT EXISTS recent ON interest(at);
+ CREATE TABLE IF NOT EXISTS history(kind TEXT,name TEXT,oldest INTEGER,pages INTEGER DEFAULT 0,finished INTEGER DEFAULT 0,links INTEGER DEFAULT 0,PRIMARY KEY(kind,name));
  CREATE TABLE IF NOT EXISTS feeds(kind TEXT,name TEXT,cursor INTEGER,boundary INTEGER,high INTEGER,synced INTEGER,links INTEGER,queued INTEGER,PRIMARY KEY(kind,name));
  CREATE TABLE IF NOT EXISTS discoveries(kind TEXT,id TEXT,target TEXT,seen INTEGER,PRIMARY KEY(kind,id));
  CREATE TABLE IF NOT EXISTS origins(target TEXT,source TEXT,PRIMARY KEY(target,source));
@@ -107,6 +108,12 @@ func (s *store) snapshot(q Query, status bool) (Result, error) {
 // reference sets stay out of the local index, even when explicitly requested.
 func (s *store) local(ctx context.Context, q Query) ([]Item, error) {
 	types := q.panTypes()
+	if q.Kind == "paper" && slices.Contains(q.selectedChannels(), "official") {
+		types = append(types, "pdf")
+	}
+	if q.Kind == "software" && slices.Contains(q.selectedChannels(), "official") && systemFamily(q.Q) == "" {
+		types = append(types, "catalog")
+	}
 	if q.Kind == "model" && slices.Contains(q.selectedChannels(), "official") {
 		types = append(types, "model")
 	}
@@ -389,14 +396,14 @@ func (s *store) finish(j task, c Check) error {
 
 func (s *store) counts() (map[string]int, error) {
 	now := s.now().Unix()
-	var total, due, fresh int
-	err := s.QueryRow(`SELECT (SELECT count(*) FROM resources),
+	var total, due, fresh, feeds, pages, discoveries int
+	err := s.QueryRow(`SELECT (SELECT count(*) FROM resources),(SELECT count(*) FROM feeds),(SELECT coalesce(sum(pages),0) FROM history),(SELECT count(*) FROM discoveries),
  count(*) FILTER(WHERE due<=? AND (checked=0 OR requested>?)),
- count(*) FILTER(WHERE due>?) FROM checks`, now, now-activeSeconds, now).Scan(&total, &due, &fresh)
+ count(*) FILTER(WHERE due>?) FROM checks`, now, now-activeSeconds, now).Scan(&total, &feeds, &pages, &discoveries, &due, &fresh)
 	if err != nil {
 		return nil, fmt.Errorf("count: %w", err)
 	}
-	return map[string]int{"resources": total, "pending": due, "fresh": fresh}, nil
+	return map[string]int{"resources": total, "synced_feeds": feeds, "history_pages": pages, "discoveries": discoveries, "pending": due, "fresh": fresh}, nil
 }
 
 // The web client gets a snapshot immediately. Legacy synchronous clients
@@ -461,4 +468,23 @@ func (e *Engine) readChecks(ctx context.Context, r *Result, emit emitEvent) {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// The UI can search stored shares even when the live PanSou adapter is off.
+func (s *store) addLocalChannels(channels map[string][]string) error {
+	rows, err := s.Query("SELECT DISTINCT kind,channel FROM resources ORDER BY kind,channel")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, channel string
+		if err = rows.Scan(&kind, &channel); err != nil {
+			return err
+		}
+		if validPanType(channel) && !slices.Contains(channels[kind], channel) {
+			channels[kind] = append(channels[kind], channel)
+		}
+	}
+	return rows.Err()
 }

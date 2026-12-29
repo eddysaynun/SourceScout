@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -40,13 +41,14 @@ type Check struct {
 	Files     []File `json:"files,omitempty"`
 }
 type Item struct {
-	LocalOnly bool     `json:"local_only,omitempty"`
-	CheckedAt int64    `json:"checked_at,omitempty"`
-	ExpiresAt int64    `json:"expires_at,omitempty"`
-	URL       string   `json:"url"`
-	Title     string   `json:"title"`
-	Type      string   `json:"type"`
-	Sources   []string `json:"sources"`
+	AccessCode string   `json:"access_code,omitempty"`
+	LocalOnly  bool     `json:"local_only,omitempty"`
+	CheckedAt  int64    `json:"checked_at,omitempty"`
+	ExpiresAt  int64    `json:"expires_at,omitempty"`
+	URL        string   `json:"url"`
+	Title      string   `json:"title"`
+	Type       string   `json:"type"`
+	Sources    []string `json:"sources"`
 	Check
 	SHA     string   `json:"reported_sha256,omitempty"`
 	Mirrors []string `json:"possible_mirrors,omitempty"`
@@ -76,10 +78,12 @@ type Result struct {
 }
 type fetcher func(context.Context, Query) ([]Item, error)
 type Engine struct {
+	releases sync.Map
 	db       *store
 	client   *http.Client
 	pan      string
 	known    []Item
+	indexMu  sync.RWMutex
 	catalogs catalogs
 	browser  chan struct{}
 	slots    chan struct{}
@@ -178,7 +182,11 @@ func (e *Engine) providers(q Query) map[string]fetcher {
 		case "paper":
 			p["openalex"] = e.openalex
 			p["crossref"] = e.crossref
-		case "software":
+		case "software", "linux":
+			if systemFamily(q.Q) != "" {
+				p["systems"] = e.systemSearch
+				break
+			}
 			p["homebrew"] = e.brew
 			p["github"] = e.github
 		case "model":
@@ -187,16 +195,14 @@ func (e *Engine) providers(q Query) map[string]fetcher {
 			if ollamaFamily(q.Q) != "" {
 				p["ollama"] = e.ollama
 			}
-		case "linux":
-			p["ubuntu"] = e.ubuntu
 		}
 	}
 	types := q.panTypes()
-	if e.db != nil && !q.IncludeKnown && (len(types) > 0 || q.Kind == "model") {
+	if e.db != nil && !q.IncludeKnown && (len(types) > 0 || q.Kind == "model" || q.Kind == "software" || q.Kind == "paper") {
 		p["local"] = e.db.local
 	}
-	if len(types) > 0 {
-		for name, records := range e.catalogs[q.Kind] {
+	for name, records := range e.currentCatalogs()[q.Kind] {
+		if (strings.HasPrefix(name, "public:") && slices.Contains(q.selectedChannels(), "official") && !(q.Kind == "software" && systemFamily(q.Q) != "")) || (strings.HasPrefix(name, "index:") && len(types) > 0) {
 			p[name] = catalogSearch(records)
 		}
 	}
@@ -231,6 +237,9 @@ func merge(in []Item) []Item {
 			if out[i].LocalOnly && !v.LocalOnly {
 				out[i].Title = v.Title
 				out[i].LocalOnly = false
+			}
+			if out[i].AccessCode == "" {
+				out[i].AccessCode = v.AccessCode
 			}
 			if code {
 				if _, has := driveIdentity(out[i]); !has {
@@ -323,7 +332,7 @@ func (e *Engine) run(ctx context.Context, q Query, providers map[string]fetcher,
 		}
 		if preview != nil && len(b.list) > 0 && ctx.Err() == nil {
 			pan := strings.HasPrefix(b.stat.Name, "pan:")
-			if (pan && !staged) || (!browserDrive(b.list[0].Type) && b.stat.Name != "local") {
+			if (pan && !staged) || b.stat.Name == "local" || !browserDrive(b.list[0].Type) {
 				if err := e.db.stage(q, b.list, scores); err != nil {
 					log.Print("first checks: ", err)
 				}
@@ -437,7 +446,7 @@ func rank(r *Result) {
 func (e *Engine) routes() http.Handler {
 	mux := http.NewServeMux()
 	serveUI(mux)
-	catalogChannels := e.catalogs.channels()
+
 	mux.HandleFunc("GET /discover", e.home)
 	mux.HandleFunc("DELETE /discover", e.home)
 	mux.HandleFunc("GET /quality", func(w http.ResponseWriter, r *http.Request) {
@@ -449,10 +458,17 @@ func (e *Engine) routes() http.Handler {
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		var queue map[string]int
+		indexes := e.currentCatalogs()
+		channels := indexes.channels()
 		if e.db != nil {
 			queue, _ = e.db.counts()
+			if e.pan == "" {
+				if err := e.db.addLocalChannels(channels); err != nil {
+					log.Print(err)
+				}
+			}
 		}
-		respond(w, map[string]any{"ok": true, "database": queue, "pansou_configured": e.pan != "", "catalog_channels": catalogChannels, "reference_count": len(e.known)})
+		respond(w, map[string]any{"ok": true, "database": queue, "pansou_configured": e.pan != "", "catalog_channels": channels, "indexes": indexes.counts(), "reference_count": len(e.known)})
 	})
 	searchHandler := func(w http.ResponseWriter, r *http.Request) {
 		// Browser-facing loopback service: accept JSON only. No CORS.

@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The sync tool stores only metadata. Validate every link again at load time,
@@ -25,7 +28,7 @@ func loadCatalogs(dir string) (catalogs, error) {
 	if dir == "" {
 		return out, nil
 	}
-	for _, name := range []string{"scenlinx", "acoooder", "leobba"} {
+	for _, name := range catalogFiles {
 		f, err := os.Open(filepath.Join(dir, name+".jsonl"))
 		if os.IsNotExist(err) {
 			continue
@@ -39,18 +42,32 @@ func loadCatalogs(dir string) (catalogs, error) {
 			if json.Unmarshal(scan.Bytes(), &row) != nil || row.Title == "" {
 				continue
 			}
-			typ := driveType(row.URL)
-			if typ == "" {
-				continue
+			key := "index:" + name
+			var typ, link string
+			if name == "newmodels" || name == "downloads" {
+				if row.Kind != "model" || !pathID.MatchString(row.Title) || row.URL != "https://huggingface.co/"+row.Title {
+					continue
+				}
+				key, typ, link = "public:"+name, "model", row.URL
+			} else if rule, ok := publicPaths[name]; ok {
+				if row.Kind != rule.kind || !rule.link.MatchString(row.URL) {
+					continue
+				}
+				key, typ, link = "public:"+name, rule.typ, row.URL
+			} else {
+				typ = driveType(row.URL)
+				if typ == "" {
+					continue
+				}
+				link = panLink(typ, row.URL, "")
 			}
-			link := panLink(typ, row.URL, "")
 			if link == "" {
 				continue
 			}
 			if out[row.Kind] == nil {
 				out[row.Kind] = map[string][]catalogRecord{}
 			}
-			key := "index:" + name
+
 			out[row.Kind][key] = append(out[row.Kind][key], catalogRecord{row.Title, norm(row.Title), typ, link})
 		}
 		f.Close()
@@ -63,6 +80,14 @@ func loadCatalogs(dir string) (catalogs, error) {
 
 func driveType(raw string) string {
 	u, err := url.Parse(raw)
+	if err == nil && u.User == nil && (u.Scheme == "https" || u.Scheme == "http") {
+		if u.Host == "cloud.189.cn" && telecomPath.MatchString(u.Path) {
+			return "tianyi"
+		}
+		if slices.Contains(shareHosts["mobile"], u.Host) && strings.HasPrefix(u.Path, "/share") {
+			return "mobile"
+		}
+	}
 	if err != nil || !sharePath.MatchString(u.Path) {
 		return ""
 	}
@@ -99,12 +124,19 @@ func catalogSearch(records []catalogRecord) fetcher {
 			if ctx.Err() != nil {
 				return rows, ctx.Err()
 			}
-			if !slices.Contains(types, v.typ) || seen[v.link] {
+			if validPanType(v.typ) && !slices.Contains(types, v.typ) || seen[v.link] {
 				continue
 			}
 			for _, term := range terms {
 				if term != "" && strings.Contains(v.key, term) {
-					rows = append(rows, driveItem(v.title, v.link, v.typ))
+					row := driveItem(v.title, v.link, v.typ)
+					switch v.typ {
+					case "catalog", "model":
+						row.State = "metadata"
+					case "pdf":
+						row.State = "unchecked"
+					}
+					rows = append(rows, row)
 					seen[v.link] = true
 					break
 				}
@@ -149,7 +181,7 @@ func (c catalogs) channels() map[string][]string {
 	for kind, sources := range c {
 		for _, records := range sources {
 			for _, v := range records {
-				if !slices.Contains(result[kind], v.typ) {
+				if validPanType(v.typ) && !slices.Contains(result[kind], v.typ) {
 					result[kind] = append(result[kind], v.typ)
 				}
 			}
@@ -157,4 +189,74 @@ func (c catalogs) channels() map[string][]string {
 		slices.Sort(result[kind])
 	}
 	return result
+}
+
+var catalogFiles = []string{"scenlinx", "acoooder", "leobba", "newmodels", "downloads", "papers", "gutenberg", "casks"}
+var publicPaths = map[string]struct {
+	kind, typ string
+	link      *regexp.Regexp
+}{
+	"papers":    {"paper", "pdf", regexp.MustCompile(`^https://arxiv\.org/pdf/[0-9]{4}\.[0-9]{4,5}(v[0-9]+)?$`)},
+	"gutenberg": {"book", "catalog", regexp.MustCompile(`^https://www\.gutenberg\.org/ebooks/[0-9]+$`)},
+	"casks":     {"software", "catalog", regexp.MustCompile(`^https://formulae\.brew\.sh/cask/[a-z0-9][a-z0-9@+._-]*$`)},
+}
+
+func (c catalogs) counts() map[string]int {
+	counts := map[string]int{}
+	for _, sources := range c {
+		for name, rows := range sources {
+			counts[name] += len(rows)
+		}
+	}
+	return counts
+}
+func (e *Engine) currentCatalogs() catalogs {
+	e.indexMu.RLock()
+	defer e.indexMu.RUnlock()
+	return e.catalogs
+}
+func (e *Engine) syncIndexes(ctx context.Context, dir string) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, e.python, "scripts/sync_catalogs.py", dir).CombinedOutput(); err != nil {
+		log.Printf("partial index refresh: %v %.800s", err, out)
+	}
+	c, err := loadCatalogs(dir)
+	if err != nil || len(c) == 0 {
+		log.Printf("keeping existing catalogs: %v", err)
+		return
+	}
+	e.indexMu.Lock()
+	e.catalogs = c
+	e.indexMu.Unlock()
+	log.Printf("catalogs reloaded: %v", c.counts())
+	if e.db != nil {
+		if _, err := e.db.Exec("UPDATE snapshots SET until=0 WHERE until>?", e.db.now().Unix()); err != nil {
+			log.Print(err)
+		}
+	}
+}
+func (e *Engine) syncLoop(ctx context.Context, dir string, interval time.Duration) {
+	wait := interval
+	for _, name := range catalogFiles {
+		st, err := os.Stat(filepath.Join(dir, name+".jsonl"))
+		if err != nil {
+			wait = 0
+			break
+		}
+		wait = min(wait, interval-time.Since(st.ModTime()))
+	}
+	if wait > 0 {
+		e.refreshSystems(ctx)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+			e.syncIndexes(ctx, dir)
+			e.refreshSystems(ctx)
+			wait = interval
+		}
+	}
 }

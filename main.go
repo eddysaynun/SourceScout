@@ -21,7 +21,16 @@ func main() {
 	dbPath := flag.String("db", ".data/sourcescout.sqlite", "local SQLite database, empty disables")
 	channels := flag.String("feeds", defaultFeeds, "public Telegram channels, empty disables")
 	feedInterval := flag.Duration("feed-interval", 30*time.Minute, "minimum time between public channel syncs")
+	indexInterval := flag.Duration("index-interval", 12*time.Hour, "public catalog refresh, 0 disables")
+	depth := flag.Int("history-pages", 12, "maximum older pages per channel, 0 disables")
+	batch := flag.Int("history-batch", 2, "older pages per channel per round")
 	flag.Parse()
+	if *indexInterval < 0 || (*indexInterval > 0 && *indexInterval < time.Minute) {
+		log.Fatal("index interval must be 0 or at least one minute")
+	}
+	if *depth < 0 || *batch < 1 {
+		log.Fatal("invalid history limits")
+	}
 	feeds, err := parseFeeds(*channels)
 	if err != nil {
 		log.Fatal(err)
@@ -65,8 +74,11 @@ func main() {
 		go e.runWorker(context.Background(), browserLane)
 		go e.runWorker(context.Background(), httpLane)
 		if len(feeds) > 0 {
-			go e.collectLoop(context.Background(), feeds, *feedInterval)
+			go e.collectLoop(context.Background(), feeds, *feedInterval, *depth, *batch)
 		}
+	}
+	if *index != "" && *indexInterval > 0 {
+		go e.syncLoop(context.Background(), *index, *indexInterval)
 	}
 	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", *port), Handler: e.routes(), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 45 * time.Second}
 	log.Print("listening on ", srv.Addr)

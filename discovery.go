@@ -72,11 +72,15 @@ func (s *store) discover() (discovery, error) {
 			continue
 		}
 		key := kind + ":" + norm(v.Title)
-		if seen[key] || len([]rune(v.Title)) > 36 || classify(Query{Kind: kind, Q: v.Title}, c).State != "file_match" {
+		if seen[key] || len([]rune(v.Title)) > 36 || !verifiedDiscovery(kind, v, c) {
 			continue
 		}
 		seen[key] = true
-		d.Ready = append(d.Ready, suggestion{Kind: kind, Title: v.Title, Channel: v.Type})
+		channel := v.Type
+		if !validPanType(channel) {
+			channel = "official"
+		}
+		d.Ready = append(d.Ready, suggestion{Kind: kind, Title: v.Title, Channel: channel})
 	}
 	return d, hits.Err()
 }
@@ -103,4 +107,12 @@ func (e *Engine) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, d)
+}
+
+func verifiedDiscovery(kind string, v Item, c Check) bool {
+	switch classify(Query{Kind: kind, Q: v.Title}, c).State {
+	case "file_match", "manifest", "bytes":
+		return true
+	}
+	return false
 }

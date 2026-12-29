@@ -19,7 +19,7 @@ var exts = map[string][]string{
 	"film":     {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm", ".ts"},
 	"book":     {".pdf", ".epub", ".mobi", ".azw3", ".djvu"},
 	"paper":    {".pdf"},
-	"software": {".dmg", ".pkg", ".exe", ".deb", ".rpm", ".msi", ".appimage"},
+	"software": {".dmg", ".pkg", ".exe", ".deb", ".rpm", ".msi", ".appimage", ".iso", ".torrent"},
 	"model":    {".gguf", ".safetensors"},
 	"linux":    {".torrent", ".iso"},
 }
@@ -130,7 +130,7 @@ func objectBytes(res *http.Response) int64 {
 // No user-selected destination. Restrict redirects too, including cask URLs.
 func trusted(u *url.URL) bool {
 	return u.Scheme == "https" && u.User == nil && u.Port() == "" && slices.Contains([]string{
-		"arxiv.org", "zh.wikisource.org", "zh.d2l.ai", "releases.ubuntu.com", "github.com", "objects.githubusercontent.com",
+		"arxiv.org", "zh.wikisource.org", "zh.d2l.ai", "releases.ubuntu.com", "cdimage.debian.org", "archlinux.org", "github.com", "objects.githubusercontent.com",
 		"release-assets.githubusercontent.com", "cdn-fastly.obsproject.com", "cdn.obsproject.com",
 	}, u.Hostname())
 }
@@ -192,7 +192,7 @@ func (e *Engine) probe(ctx context.Context, v *Item) {
 			return
 		}
 	case "torrent":
-		if b[0] == 'd' && bytes.Contains(b, []byte("8:announce")) {
+		if b[0] == 'd' && (bytes.Contains(b, []byte("8:announce")) || (bytes.Contains(b, []byte("4:infod")) && bytes.Contains(b, []byte("12:piece length")) && bytes.Contains(b, []byte("6:pieces")))) {
 			v.State = "bytes"
 			if n := objectBytes(res); n > 0 {
 				v.SizeBytes = n
