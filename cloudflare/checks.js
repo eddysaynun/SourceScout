@@ -47,15 +47,16 @@ export async function applyChecks(db, q, items) {
   });
 }
 
-export async function saveCheck(db, v, details) {
+export async function saveCheck(db, v, details, metric) {
   const t = now(),
     due =
       t +
       (["expired", "blocked"].includes(details.state) ? 86400 : details.state === "unknown" ? 1800 : 21600);
-  await db
+  const write = db
     .prepare("INSERT OR REPLACE INTO evidence VALUES (?,?,?,?,?,?)")
-    .bind(v.url, v.sources[0], details.state, JSON.stringify(details), t, due)
-    .run();
+    .bind(v.url, v.sources[0], details.state, JSON.stringify(details), t, due);
+  if (metric) await db.batch([write, metric]);
+  else await write.run();
   return { ...v, ...details, checked_at: t, expires_at: due };
 }
 

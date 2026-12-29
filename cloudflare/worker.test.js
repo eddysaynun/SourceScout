@@ -46,7 +46,7 @@ test("reject administration, oversized searches and cross-site requests", async 
 });
 
 import { classify } from "./checks.js";
-import { schedule, drain, usage, selectChecks, limits } from "./scheduler.js";
+import { schedule, drain, usage, selectChecks, limits, queueChecks } from "./scheduler.js";
 import { parseFeed, saveResources, tick } from "./feeds.js";
 import { merge, share, now } from "./common.js";
 import { readFileSync } from "node:fs";
@@ -322,3 +322,123 @@ test("manual checks accept only selected entries in the exact cached query", { s
   assert.equal(api.length, 7);
   assert.equal((await read()).items.filter((v) => v.can_check).length, 0);
 });
+
+const sampleDrive = (type, host, tail = "") => ({
+  type,
+  url: "https://" + host + "/s/sample" + tail,
+  sources: ["demo"],
+});
+test(
+  "daily provider statistics count HTTP outcomes and contain no share data",
+  { skip: !sqlite },
+  async (t) => {
+    const DB = database(),
+      pending = [],
+      ctx = { waitUntil: (p) => pending.push(p) };
+    const url = sampleDrive("quark", "pan.quark.cn");
+    t.mock.method(globalThis, "fetch", async (target, init) => {
+      if (target.includes("token?")) {
+        const id = JSON.parse(init.body).pwd_id;
+        if (id.endsWith("5")) return Response.json({ code: 41011 });
+        return Response.json({ code: 0, data: { stoken: "transient-secret" } });
+      }
+      return Response.json({
+        code: 0,
+        data: { list: [{ file_name: "Private.mp4", file_type: 1, size: 555 }] },
+      });
+    });
+    const candidates = Array.from({ length: 5 }, (_, i) => ({ ...url, url: url.url + (i + 1) }));
+    await schedule({ DB }, ctx, candidates);
+    await Promise.all(pending);
+    const stats = (await (await worker.fetch(new Request(base + "/health"), { DB })).json()).checks;
+    assert.equal(stats.providers.quark.total, 5);
+    assert.equal(stats.providers.quark.requests, 9);
+    assert.equal(stats.providers.quark.listed, 4);
+    assert.equal(stats.providers.quark.expired, 1);
+    assert(stats.providers.quark.avg_ms >= 0);
+    assert.doesNotMatch(JSON.stringify(stats), /sample|secret|Private|https|demo/);
+    await DB.prepare("UPDATE jobs SET id='http-0:quark' WHERE id GLOB 'http-*'").run();
+    assert.deepEqual((await usage(DB)).providers, {});
+  },
+);
+test("mixed batches learn from observations without disabling a selected drive", () => {
+  const rows = [
+    sampleDrive("quark", "pan.quark.cn"),
+    sampleDrive("115", "115.com"),
+    sampleDrive("xunlei", "pan.xunlei.com"),
+  ];
+  const stats = {
+    quark: { total: 10, listed: 6, avg_ms: 3000 },
+    115: { total: 10, listed: 9, avg_ms: 900 },
+    xunlei: { total: 5, unknown: 4, avg_ms: 2500 },
+  };
+  const select = (items) => selectChecks(items, 6, 20, stats).map((v) => v.url);
+  assert.deepEqual(select(rows), [rows[1].url, rows[0].url]);
+  assert.deepEqual(select([rows[2]]), [rows[2].url]);
+  assert.deepEqual(
+    selectChecks(rows, 6, 20, { xunlei: { total: 4, unknown: 4 } }).map((v) => v.url),
+    rows.map((v) => v.url),
+  );
+});
+test(
+  "feed batches skip existing evidence and queued URLs before taking the next two",
+  { skip: !sqlite },
+  async () => {
+    const db = database();
+    const v = Array.from({ length: 6 }, (_, i) => sampleDrive("quark", "pan.quark.cn", i));
+    await db
+      .prepare("insert into evidence values(?, 'demo','listed','{}',?,?)")
+      .bind(v[0].url, now(), now() + 500)
+      .run();
+    await queueChecks(db, [v[1]]);
+    const added = await queueChecks(db, v);
+    assert.deepEqual(added.map((v) => v.url).sort(), [v[2].url, v[3].url]);
+    assert.deepEqual((await queueChecks(db, v)).map((v) => v.url).sort(), [v[4].url, v[5].url]);
+    assert.equal((await queueChecks(db, v)).length, 0);
+  },
+);
+test("a network error never consumes a browser slot", { skip: !sqlite }, async (t) => {
+  const DB = database(),
+    pending = [],
+    ctx = { waitUntil: (p) => pending.push(p) };
+  const env = { DB, BROWSER: { quickAction: () => assert.fail("network retry") } };
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 503 }));
+  await schedule(env, ctx, [sampleDrive("xunlei", "pan.xunlei.com")]);
+  await Promise.all(pending);
+  await drain(env);
+  const stats = await usage(DB);
+  assert.equal(stats.browser.used, 0);
+  assert.equal(stats.providers.xunlei.unknown, 1);
+  assert.equal((await DB.prepare("SELECT count(*) as n FROM queue").first()).n, 0);
+});
+test(
+  "recommendations join only fresh evidence to indexed titles and bound quality samples",
+  { skip: !sqlite },
+  async (t) => {
+    const DB = database(),
+      time = now();
+    t.mock.method(globalThis, "fetch", async () => new Response(""));
+    const first = sampleDrive("quark", "pan.quark.cn", "demo"),
+      second = sampleDrive("baidu", "pan.baidu.com", "demo");
+    await saveResources(DB, "film", [
+      { ...first, title: "One" },
+      { ...second, title: "Expired" },
+    ]);
+    await DB.prepare(
+      "INSERT INTO evidence VALUES(?, 'demo', 'listed','{}',?,?), (?, 'demo', 'listed','{}',?,?)",
+    )
+      .bind(first.url, time, time + 1800, second.url, time - 7200, time - 60)
+      .run();
+    await DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<=2050)
+    INSERT INTO evidence SELECT 'mock:'||i,'demo','unknown','{}',?,? FROM n`,
+    )
+      .bind(time - 8000, time - 5000)
+      .run();
+    await tick({ scheduledTime: 60000 }, { DB });
+    const read = async (path) => (await worker.fetch(new Request(base + path), { DB })).json();
+    assert.deepEqual((await read("/health")).cron.failures, []);
+    assert.deepEqual((await read("/discover")).ready, [{ kind: "film", channel: "quark", title: "One" }]);
+    assert.equal((await read("/quality")).demo.samples, 2048);
+  },
+);

@@ -21,9 +21,62 @@ function quota(db, name, n, t) {
     .first();
 }
 
+// One row per drive and UTC day. Count finished HTTP checks, even if a
+// subsequent browser check replaces the evidence for the same URL.
+const prefix = (t) => daily("http", t) + ":";
+const states = ["listed", "share_open", "expired", "blocked", "locked", "unknown"];
+function recordHTTP(db, type, details) {
+  const t = now();
+  const state = states.includes(details.state) ? details.state : "unknown";
+  const path = "$." + state;
+  return db
+    .prepare(
+      `INSERT INTO jobs VALUES(?,json_object('total',1,'requests',?,'ms',?,?,1),?)
+    ON CONFLICT(id) DO UPDATE SET value=json_set(jobs.value,
+    '$.total',json_extract(jobs.value,'$.total')+1,
+    '$.requests',json_extract(jobs.value,'$.requests')+?,
+    '$.ms',json_extract(jobs.value,'$.ms')+?,
+    ?,coalesce(json_extract(jobs.value,?),0)+1),updated=excluded.updated`,
+    )
+    .bind(
+      prefix(t) + type,
+      details.requests,
+      details.check_ms,
+      state,
+      t,
+      details.requests,
+      details.check_ms,
+      path,
+      path,
+    );
+}
+function providers(rows, t) {
+  const result = {};
+  for (const { id, value } of rows) {
+    if (!id.startsWith(prefix(t))) continue;
+    const type = id.slice(prefix(t).length);
+    if (!Object.hasOwn(requestCost, type)) continue;
+    const { ms, ...counts } = JSON.parse(value);
+    result[type] = { ...counts, avg_ms: Math.round(ms / counts.total) };
+  }
+  return result;
+}
+
+// Favour fast, usable listings. A directory alone is weak evidence. A
+// provider that repeatedly returns only a shell still works when requested
+// explicitly or when there are no alternatives.
+function quality(row) {
+  if (!row || row.total < 5) return 0.4;
+  const visible = (row.listed || 0) + 0.25 * (row.share_open || 0);
+  return (visible + 2) / (row.total + 4) / (1 + row.avg_ms / 5000);
+}
+function uncertain(row) {
+  return row?.total >= 5 && (row.unknown || 0) / row.total >= 0.8;
+}
+
 // Round-robin prevents a single high-volume provider from occupying every slot.
 // Keep room under the per-invocation request ceiling for search and D1 operations.
-export function selectChecks(items, max = 6, cost = 20) {
+export function selectChecks(items, max = 6, cost = 20, stats = {}) {
   const groups = new Map(),
     selected = [];
   for (const v of items) {
@@ -32,8 +85,11 @@ export function selectChecks(items, max = 6, cost = 20) {
     groups.get(v.type).push(v);
   }
   const order = ["quark", "uc", "115", "123", "baidu", "aliyun", "tianyi", "xunlei"];
+  order.sort((a, b) => quality(stats[b]) - quality(stats[a]));
+  const reliable = order.filter((type) => groups.has(type) && !uncertain(stats[type]));
+  const pool = reliable.length ? reliable : order;
   for (let depth = 0; depth < max && selected.length < max; depth++) {
-    for (const type of order) {
+    for (const type of pool) {
       const v = groups.get(type)?.[depth];
       if (!v || cost < requestCost[type]) continue;
       selected.push({ url: v.url, source: v.sources[0] });
@@ -44,58 +100,66 @@ export function selectChecks(items, max = 6, cost = 20) {
   return selected;
 }
 
-async function enqueue(db, rows, priority, t, lease) {
+async function enqueue(db, rows, priority, t, lease, take = rows.length) {
   if (!rows.length) return [];
   const { results } = await db
     .prepare(
       `INSERT INTO queue(url,source,priority,queued,lease)
     SELECT json_extract(value,'$.url'),json_extract(value,'$.source'),?,?,? FROM json_each(?)
     WHERE NOT EXISTS(SELECT 1 FROM evidence WHERE url=json_extract(value,'$.url') AND due>?)
+      AND (? OR NOT EXISTS(SELECT 1 FROM queue WHERE url=json_extract(value,'$.url') AND priority<=?))
+    LIMIT ?
     ON CONFLICT(url) DO UPDATE SET priority=excluded.priority,queued=excluded.queued,lease=excluded.lease,source=excluded.source
     WHERE queue.lease<=? AND (queue.priority>excluded.priority OR excluded.lease>0)
     RETURNING url,source,priority,lease`,
     )
-    .bind(priority, t, lease, JSON.stringify(rows), t, t)
+    .bind(priority, t, lease, JSON.stringify(rows), t, lease, priority, take, t)
     .all();
   return results;
 }
 
-export function queueChecks(db, items, priority = 10) {
-  return enqueue(db, selectChecks(items, 2), priority, now(), 0);
+export function queueChecks(db, items, priority = 10, take = 2) {
+  // Let D1 skip previously checked or already queued links before limiting.
+  return enqueue(db, selectChecks(items, 24, 120), priority, now(), 0, take);
 }
 
-export async function usage(db) {
+export async function usage(db, withProviders = true) {
   const t = now(),
     names = Object.keys(limits);
   const { results } = await db
-    .prepare("SELECT id,value FROM jobs WHERE id IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(names.map((n) => daily(n, t))))
+    .prepare(
+      "SELECT id,value FROM jobs WHERE id IN (SELECT value FROM json_each(?))" +
+        (withProviders ? " OR id GLOB ?" : ""),
+    )
+    .bind(JSON.stringify(names.map((n) => daily(n, t))), ...(withProviders ? [prefix(t) + "*"] : []))
     .all();
-  return Object.fromEntries(
+  const meters = Object.fromEntries(
     names.map((name) => [
       name,
       { used: Number(results.find((r) => r.id === daily(name, t))?.value || 0), limit: limits[name] },
     ]),
   );
+  if (withProviders) meters.providers = providers(results, t);
+  return meters;
 }
 
 async function checkOne(db, v, allowBrowser) {
   const target = share(v.url);
   if (!target) return;
-  const details = await driveCheck(target);
+  const details = await driveCheck(target, target.type === "xunlei" ? { timeout: 3500 } : {});
   if (details.reason === "rate limited") {
     await db
       .prepare("INSERT OR REPLACE INTO jobs VALUES(?,?,?)")
       .bind("pause:" + target.type, String(now() + 600), now())
       .run();
   }
-  await saveCheck(db, { url: v.url, sources: [v.source] }, details);
+  await saveCheck(db, { url: v.url, sources: [v.source] }, details, recordHTTP(db, target.type, details));
   // Only unresolved dynamic pages merit a browser. No challenge retries.
   const fallback =
     allowBrowser &&
     ["xunlei", "aliyun", "115"].includes(target.type) &&
     details.state === "unknown" &&
-    !["rate limited", "unsupported share URL"].includes(details.reason) &&
+    details.reason === "unrecognized share page" &&
     target.url === v.url;
   if (fallback) {
     await db
@@ -132,13 +196,20 @@ export async function schedule(env, ctx, items) {
   const t = now(),
     db = env.DB;
   const { results } = await db
-    .prepare("SELECT id,value FROM jobs WHERE id=? OR (id GLOB 'pause:*' AND CAST(value AS INTEGER)>?)")
-    .bind(daily("search", t), t)
+    .prepare(
+      "SELECT id,value FROM jobs WHERE id=? OR id GLOB ? OR (id GLOB 'pause:*' AND CAST(value AS INTEGER)>?)",
+    )
+    .bind(daily("search", t), prefix(t) + "*", t)
     .all();
   const meter = results.find((v) => v.id === daily("search", t));
   const paused = new Set(results.filter((v) => v.id.startsWith("pause:")).map((v) => v.id.slice(6)));
   const remaining = Math.max(0, limits.search - Number(meter?.value || 0));
-  const candidates = selectChecks(items.filter((v) => !paused.has(v.type)));
+  const candidates = selectChecks(
+    items.filter((v) => !paused.has(v.type)),
+    6,
+    20,
+    providers(results, t),
+  );
   const rows = await enqueue(db, candidates.slice(0, remaining), 0, t, t + leaseSeconds);
   if (!rows.length) return 0;
   if (!(await quota(db, "search", rows.length, t))) {
@@ -188,7 +259,7 @@ async function browserFallback(env) {
 export async function drain(env) {
   const db = env.DB,
     t = now();
-  const counts = await usage(db);
+  const counts = await usage(db, false);
   const available =
     Math.min(limits.background, Math.floor((((t % 86400) + 60) * limits.background) / 86400)) -
     counts.background.used;

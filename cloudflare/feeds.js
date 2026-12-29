@@ -265,11 +265,14 @@ export async function getJob(db, id, fallback) {
   const r = await db.prepare("SELECT value FROM jobs WHERE id=?").bind(id).first();
   return r ? JSON.parse(r.value) : fallback;
 }
+// Bound the samples and look up each title using the existing (kind,url)
+// primary key. The cost should not grow with the entire resource history.
 async function rollup(db) {
   const { results } = await db
     .prepare(
       `SELECT source,count(*) samples,
-    sum(state IN ('listed','bytes','manifest','readable')) good FROM evidence GROUP BY source`,
+    sum(state IN ('listed','bytes','manifest','readable')) good
+    FROM (SELECT source,state FROM evidence ORDER BY checked DESC LIMIT 2048) GROUP BY source`,
     )
     .all();
   const scores = Object.fromEntries(
@@ -279,13 +282,18 @@ async function rollup(db) {
     ]),
   );
   await job(db, "quality", scores);
+  const t = now();
   const recent = await db
     .prepare(
-      `SELECT r.kind,r.channel,json_extract(r.item,'$.title') title FROM evidence e
-    JOIN resources r ON r.url=e.url WHERE e.due>? AND e.state IN ('listed','manifest','bytes','readable')
+      `WITH available AS (
+     SELECT url,checked FROM evidence WHERE checked>=? AND due>? AND state IN ('listed','manifest','bytes','readable')
+     ORDER BY checked DESC LIMIT 250
+    )
+    SELECT r.kind,r.channel,json_extract(r.item,'$.title') title FROM available e
+    CROSS JOIN resources r ON r.url=e.url WHERE r.kind IN ('film','book','software','paper','model')
     ORDER BY e.checked DESC LIMIT 100`,
     )
-    .bind(now())
+    .bind(t - 86400, t)
     .all();
   const ready = [];
   for (const v of recent.results) {
@@ -301,7 +309,7 @@ async function cleanup(db) {
     db.prepare("DELETE FROM heat WHERE day<?").bind(Math.floor(t / 86400) - 6),
     db
       .prepare(
-        "DELETE FROM jobs WHERE (id LIKE 'browser-%' OR id LIKE 'background-%' OR id LIKE 'search-%') AND updated<?",
+        "DELETE FROM jobs WHERE (id LIKE 'browser-%' OR id LIKE 'background-%' OR id LIKE 'search-%' OR id LIKE 'http-%') AND updated<?",
       )
       .bind(t - 172800),
     db.prepare("DELETE FROM queue WHERE queued<?").bind(t - 86400),
@@ -359,10 +367,12 @@ async function recheck(db) {
   const { results } = await db
     .prepare(
       `SELECT url,source FROM evidence
-    WHERE due<=? AND state='listed' ORDER BY due DESC LIMIT 30`,
+    WHERE due<=? AND state IN ('listed','share_open')
+      AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.url=evidence.url)
+    ORDER BY due DESC LIMIT 30`,
     )
     .bind(now())
     .all();
   const list = results.map((v) => ({ ...share(v.url), sources: [v.source] })).filter((v) => v.type);
-  await queueChecks(db, list, 10);
+  await queueChecks(db, list, 12, 6);
 }

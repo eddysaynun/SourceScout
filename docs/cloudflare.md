@@ -12,7 +12,7 @@ GitHub 仓库的 main 分支触发 Cloudflare Workers Builds。构建命令为 `
 npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 ```
 
-既有数据库首次增加全文索引时，应用 schema 后运行一次 `npx wrangler d1 execute sourcescout --remote --file cloudflare/reindex.sql`。新库先建表再导入即可。资源和目录通过 SQL 触发器维护 FTS5 三元组索引，少于三个字符的查询回退到子串搜索。
+既有数据库可重复应用 schema 创建缺失的 recent_checks 等索引。首次增加全文索引时，应用 schema 后运行一次 `npx wrangler d1 execute sourcescout --remote --file cloudflare/reindex.sql`。新库先建表再导入即可。资源和目录通过 SQL 触发器维护 FTS5 三元组索引，少于三个字符的查询回退到子串搜索。
 
 检查 `/health` 的 `revision` 与线上提交哈希前 12 位是否相同，确认 `mode=cloudflare`、`storage=D1`，并观察 `cron.at` 的 Unix 秒数是否持续更新。`mode=catalog` 表示降级到 Worker 包内的公开目录，此时没有实时检测。若发布需要回退，选择同样使用 D1 的版本，保留现有数据表。
 
@@ -25,6 +25,14 @@ npx wrangler d1 execute sourcescout --remote --file cloudflare/schema.sql
 普通网盘检测由 Workers 直接发起匿名 HTTP 请求。夸克、UC、115、123、阿里和百度支持公开目录检测，部分服务可在分享只有一个文件夹时继续读取下一级。天翼可识别受限分享和单文件，迅雷公开页面可能只提供空白框架。不会猜测访问码或绕过验证码。网盘会话和匿名访问令牌只在单次检查内使用。
 
 项目按 UTC 日给前台和后台 HTTP 检测分别设置 2,400、1,200 个名额。一次检查可能发出多个请求。每轮前台最多取 6 条且最坏不超过 20 个网盘请求，后台按时间分配预算，每分钟最多取 2 条。D1 的任务租约阻止并发重复检查。遇到 429 暂停该来源 10 分钟。仅部分动态页面无法判断时才尝试 Browser Run，每天至多 26 次。配额按 UTC 日期记录，实际可用次数受页面耗时与账号共享用量影响。没有登录态，无法保证进入子目录或打开受限分享。普通 HTTP 检测独立执行。详见 [Browser Run 计费](https://developers.cloudflare.com/browser-run/pricing/)、[D1 计费](https://developers.cloudflare.com/d1/platform/pricing/)和 [Workers 限制](https://developers.cloudflare.com/workers/platform/limits/)。
+
+### 调度与统计
+
+`/health` 的 `checks.search`、`checks.background` 和 `checks.browser` 分别记录当天已分配的前台、后台和浏览器名额。`checks.providers` 按网盘统计当天完成并落库的 HTTP 检测。每条记录含检测量 `total`、请求量 `requests`、平均耗时 `avg_ms` 及各状态计数。零次的状态省略。浏览器补查结果不会覆盖这些统计。迁移前的检测不会回填。
+
+- 同一分享可能对应多个检索词。网盘返回文件列表记为 `listed`，仅目录可见记为 `share_open`。每次查询会重新比较文件名、目录名和格式，只有匹配时才记为 `file_match`。
+- 每个网盘当日有 5 条样本后，混合查询结合可读率和耗时调整检测顺序。至少 80% 无法判断的来源留到其他候选检测完后，仍可按网盘或单条指定。仅动态页面无法识别时才排队补查，网络错误与验证码不会触发浏览器。
+- 每半小时基于最近 2,048 条证据更新来源质量。推荐从仍有效的近期证据出发，用类别和链接查询标题。后台预检测跳过队列已有项和未过期证据，每小时另外抽取最多 6 条曾读到目录或文件的过期记录进入复检队列。
 
 ## 排查
 
