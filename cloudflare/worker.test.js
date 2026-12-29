@@ -16,6 +16,7 @@ test("fallback searches without exposing credentials", async () => {
   const health = await (await worker.fetch(new Request(base + "/health"), down)).json();
   assert.equal(health.mode, "catalog");
   assert.equal(health.revision, catalog.revision);
+  assert.deepEqual((await discover()).catalog_channels, health.catalog_channels);
   const first = catalog.index.film[0].content.split("\n", 1)[0].split("\t");
   const query = { ...film, q: first[1], channels: [first[3]] };
   const r = await worker.fetch(request("/search/stream", query), down);
@@ -437,8 +438,12 @@ test(
       .run();
     await tick({ scheduledTime: 60000 }, { DB });
     const read = async (path) => (await worker.fetch(new Request(base + path), { DB })).json();
-    assert.deepEqual((await read("/health")).cron.failures, []);
-    assert.deepEqual((await read("/discover")).ready, [{ kind: "film", channel: "quark", title: "One" }]);
+    const health = await read("/health");
+    const home = await read("/discover");
+    assert.deepEqual(health.cron.failures, []);
+    assert.deepEqual(home.catalog_channels, health.catalog_channels);
+    assert.ok(home.catalog_channels.film.includes("123"));
+    assert.deepEqual(home.ready, [{ kind: "film", channel: "quark", title: "One" }]);
     assert.equal((await read("/quality")).demo.samples, 2048);
   },
 );

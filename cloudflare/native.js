@@ -15,6 +15,9 @@ for (const [section, titles] of Object.entries(picks)) {
   for (const title of titles) publicTitles.set(kind + ":" + norm(title), title);
 }
 const publicTerms = JSON.stringify([...publicTitles.keys()]);
+const catalogChannels = Object.fromEntries(
+  Object.keys(catalog.index).map((k) => [k, k === "film" ? shares : catalog.channels[k] || []]),
+);
 
 export async function info(db, path) {
   if (path === "/health")
@@ -27,9 +30,7 @@ export async function info(db, path) {
       cron: await getJob(db, "cron", null),
       checks: await usage(db),
       channels: catalog.feeds.length,
-      catalog_channels: Object.fromEntries(
-        Object.keys(catalog.index).map((k) => [k, k === "film" ? shares : catalog.channels[k] || []]),
-      ),
+      catalog_channels: catalogChannels,
     };
   if (path === "/quality") return getJob(db, "quality", {});
   const day = Math.floor(now() / 86400);
@@ -54,7 +55,7 @@ export async function info(db, path) {
     title: publicTitles.get(kind + ":" + term) ?? title,
     count,
   }));
-  return { public: true, trending, ready: await getJob(db, "ready", []) };
+  return { public: true, catalog_channels: catalogChannels, trending, ready: await getJob(db, "ready", []) };
 }
 export function record(db, q) {
   const term = norm(q.q);

@@ -288,28 +288,6 @@ $("q").oninput = () => {
     flagOptions();
   }
 };
-async function health() {
-  const label = $("health");
-  try {
-    const res = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(4000) });
-    if (!res.ok) throw Error();
-    const data = await res.json();
-    if (JSON.stringify(catalogChannels) !== JSON.stringify(data.catalog_channels || {})) {
-      catalogChannels = data.catalog_channels || {};
-      for (const id of selected) if (!available(id)) selected.delete(id);
-      updateChannels();
-    }
-    label.textContent = data.mode === "catalog" ? "目录模式" : "服务在线";
-    label.className = "ok";
-    label.title = data.mode === "catalog" ? "实时来源暂不可用，仅搜索公开目录" : "Cloudflare Workers · D1";
-  } catch {
-    label.textContent = "服务离线";
-    label.className = "down";
-  }
-}
-health();
-setInterval(health, 30000);
-
 const extensions = {
   film: ["MP4", "MKV", "AVI", "MOV", "M4V", "WEBM", "TS"],
   book: ["PDF", "EPUB", "MOBI", "AZW3", "DJVU"],
@@ -800,14 +778,12 @@ async function stream(request, signal) {
     headers: { "Content-Type": "application/json", "X-SourceScout": "web" },
     body: JSON.stringify(request),
   });
-  if (!response.ok)
-    throw Error(
-      response.status === 503
-        ? "当前分类暂不支持所选来源。"
-        : response.status === 429
-          ? "服务繁忙，请稍后再试。"
-          : "请检查关键词和别名长度。",
-    );
+  if (!response.ok) {
+    if (response.status === 400) throw Error("请检查关键词和别名长度。");
+    if (response.status === 429) throw Error("服务繁忙，请稍后再试。");
+    if (response.status === 503) throw Error("搜索暂不可用，请稍后重试或更换来源。");
+    throw Error("搜索请求失败，请稍后重试。");
+  }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   while (true) {
@@ -875,10 +851,9 @@ $("form").onsubmit = async (ev) => {
   } catch (err) {
     if (controller.signal.aborted) return;
     current = null;
-    message = err instanceof TypeError ? "无法连接搜索服务，请检查后端。" : err.message;
+    message = err instanceof TypeError ? "连接失败，请稍后重试。" : err.message;
     $("progress").textContent = "搜索未完成";
     render();
-    health();
   }
 };
 
@@ -934,6 +909,11 @@ for (const btn of $("softwareKinds").children) {
   };
 }
 function showHome(data) {
+  if (data.catalog_channels && JSON.stringify(data.catalog_channels) !== JSON.stringify(catalogChannels)) {
+    catalogChannels = data.catalog_channels;
+    for (const id of selected) if (!available(id)) selected.delete(id);
+    updateChannels();
+  }
   homeData = data;
   const hot = (data.trending || []).filter((v) => v.kind === kind).slice(0, 6);
   $("clearHot").hidden = !!data.public || !hot.length;
@@ -964,7 +944,7 @@ function showHome(data) {
 async function refreshHome() {
   const request = ++homeRequest;
   try {
-    const response = await fetch("/discover", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    const response = await fetch("/discover", { cache: "no-store", signal: AbortSignal.timeout?.(8000) });
     if (!response.ok) throw Error();
     const data = await response.json();
     if (request === homeRequest) showHome(data);

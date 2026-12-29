@@ -459,14 +459,9 @@ func (e *Engine) routes() http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		var queue map[string]int
 		indexes := e.currentCatalogs()
-		channels := indexes.channels()
+		channels := e.catalogChannels(indexes)
 		if e.db != nil {
 			queue, _ = e.db.counts()
-			if e.pan == "" {
-				if err := e.db.addLocalChannels(channels); err != nil {
-					log.Print(err)
-				}
-			}
 		}
 		respond(w, map[string]any{"ok": true, "database": queue, "pansou_configured": e.pan != "", "catalog_channels": channels, "indexes": indexes.counts(), "reference_count": len(e.known)})
 	})

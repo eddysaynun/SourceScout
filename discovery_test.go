@@ -106,6 +106,11 @@ func TestIncrementalFeeds(t *testing.T) {
 	if err != nil || len(d.Ready) != 1 || len(d.Trending) != 0 {
 		t.Fatal(d, err)
 	}
+	w := httptest.NewRecorder()
+	e.home(w, httptest.NewRequest(http.MethodGet, "/discover", nil))
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || strings.Join(d.CatalogChannels["film"], ",") != "quark" {
+		t.Fatal(d.CatalogChannels, err)
+	}
 	if _, err = parseFeeds("film:../other"); err == nil {
 		t.Fatal("invalid feed allowed")
 	}

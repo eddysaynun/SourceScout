@@ -24,16 +24,13 @@ class Fixture(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps(dict(
                 public=True,
+                catalog_channels={"film": ["quark", "baidu", "115", "123", "uc"], "book": ["baidu"]},
                 trending=[dict(kind="book", title="Novel", count=4),
                           dict(kind="film", title="星际穿越", count=2)],
                 ready=[dict(kind="film", title="Verified", channel="115")],
             )).encode())
             return
-        if self.path != "/health":
-            return super().do_GET()
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b'{"mode":"cloudflare","catalog_channels":{"film":["quark","baidu","aliyun","xunlei","115","uc"]}}')
+        return super().do_GET()
 
     def do_POST(self):
         def send(event, data):
@@ -115,6 +112,39 @@ class Fixture(SimpleHTTPRequestHandler):
 
 
 class WebTest(unittest.TestCase):
+    def test_channels_and_search_without_health_polling(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
+            page = browser.new_page()
+            requests = []
+            page.on("request", lambda request: requests.append(request.url))
+            page.clock.install()
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            expect(page.locator("#freshList")).to_contain_text("Verified")
+            expect(page.locator("#health")).to_have_count(0)
+            page.click("#options")
+            expect(page.locator('#channels [data-id="123"]')).to_be_enabled()
+            page.click("#kinds [data-id=book]")
+            expect(page.locator('#channels [data-id="123"]')).to_be_disabled()
+            expect(page.locator('#channels [data-id="baidu"]')).to_be_enabled()
+            page.clock.fast_forward(31000)
+            page.click("#kinds [data-id=model]")
+            page.fill("#q", "Example/Model")
+            page.route("**/search/stream", lambda route: route.abort())
+            page.click(".submit")
+            expect(page.locator("#error")).to_have_text("连接失败，请稍后重试。")
+            page.unroute("**/search/stream")
+            page.route("**/search/stream", lambda route: route.fulfill(status=502), times=1)
+            page.click(".submit")
+            expect(page.locator("#error")).to_have_text("搜索请求失败，请稍后重试。")
+            page.click(".submit")
+            expect(page.locator("#rows")).to_contain_text("Example/Model")
+            expect(page.locator("#error")).to_be_hidden()
+            self.assertFalse(any("/health" in url for url in requests))
+            browser.close()
+
     def test_home_layout_while_discovery_is_pending(self):
         """Hold each network response, then compare positions on either side of it."""
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:

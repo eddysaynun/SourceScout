@@ -14,8 +14,9 @@ type suggestion struct {
 	Count   int    `json:"count,omitempty"`
 }
 type discovery struct {
-	Trending []suggestion `json:"trending"`
-	Ready    []suggestion `json:"ready"`
+	Trending        []suggestion        `json:"trending"`
+	Ready           []suggestion        `json:"ready"`
+	CatalogChannels map[string][]string `json:"catalog_channels"`
 }
 
 func (s *store) recordSearch(q Query) error {
@@ -85,9 +86,19 @@ func (s *store) discover() (discovery, error) {
 	return d, hits.Err()
 }
 
+func (e *Engine) catalogChannels(indexes catalogs) map[string][]string {
+	channels := indexes.channels()
+	if e.db != nil && e.pan == "" {
+		if err := e.db.addLocalChannels(channels); err != nil {
+			log.Print(err)
+		}
+	}
+	return channels
+}
+
 func (e *Engine) home(w http.ResponseWriter, r *http.Request) {
 	if e.db == nil {
-		respond(w, discovery{})
+		respond(w, discovery{CatalogChannels: e.catalogChannels(e.currentCatalogs())})
 		return
 	}
 	if r.Method == "DELETE" {
@@ -106,6 +117,7 @@ func (e *Engine) home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "database unavailable", 503)
 		return
 	}
+	d.CatalogChannels = e.catalogChannels(e.currentCatalogs())
 	respond(w, d)
 }
 
