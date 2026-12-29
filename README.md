@@ -1,6 +1,8 @@
 # SourceScout
 
-本地多源搜索，支持影视、图书、软件（含操作系统）、论文和 AI 模型。网页由 Go 嵌入提供，不需要额外的前端服务器。
+[在线搜索](https://sourcescout.heyedwardchen.com/) · [Cloudflare 部署说明](docs/cloudflare.md)
+
+多源搜索，支持影视、图书、软件（含操作系统）、论文和 AI 模型。网页由 Go 嵌入提供，不需要额外的前端服务器。
 
 ## 网页试搜
 

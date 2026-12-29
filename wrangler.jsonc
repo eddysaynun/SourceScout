@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sourcescout",
+  "build": { "command": "python3 scripts/cloud_index.py" },
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "sourcescout.heyedwardchen.com", "custom_domain": true }],
+  "assets": { "directory": "./web", "binding": "ASSETS", "run_worker_first": true },
+  "vpc_services": [{ "binding": "ORIGIN", "service_id": "01a2c114-49ef-7911-8df5-172e4498cb43" }],
+  "ratelimits": [
+    { "name": "SEARCHES", "namespace_id": "1877801", "simple": { "limit": 15, "period": 60 } },
+    { "name": "POLLS", "namespace_id": "1877802", "simple": { "limit": 180, "period": 60 } }
+  ]
+}

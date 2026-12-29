@@ -61,6 +61,7 @@ const suggestedAliases = {
 };
 const providerNames = {
   local: "本地资源库",
+  cloud: "云端目录",
   "web:dizhu": "网页搜索",
   "pan:tg": "公开频道",
   "pan:plugin": "网盘插件",
@@ -290,9 +291,9 @@ async function health() {
       for (const id of selected) if (!available(id)) selected.delete(id);
       updateChannels();
     }
-    label.textContent = "服务在线";
+    label.textContent = data.mode === "catalog" ? "目录模式" : "服务在线";
     label.className = "ok";
-    label.title = data.pansou_configured
+    label.title = data.mode === "catalog" ? "实时来源暂不可用，仅搜索公开目录" : data.pansou_configured
       ? "已配置 PanSou"
       : "未配置 PanSou，可使用本地索引、网页和官方来源";
   } catch {
@@ -637,6 +638,7 @@ function showSnapshot(data, first) {
   if (data.pending) summary.push(data.pending + " 条后台检测中");
   else if (started.verify && unchecked) summary.push(unchecked + " 条未检测");
   if (!summary.length) summary.push("搜索完成");
+  if (data.mode === "catalog") summary.push("仅搜索云端目录");
   if (first && data.cached) summary.push("缓存命中");
   if (first) summary.push(data.ms < 100 ? "不到 0.1 秒" : (data.ms / 1000).toFixed(1) + " 秒");
   $("progress").textContent = summary.join(" · ");
@@ -890,7 +892,7 @@ for (const btn of $("softwareKinds").children) {
 function showHome(data) {
   homeData = data;
   const hot = (data.trending || []).slice(0, 6);
-  $("clearHot").hidden = !hot.length;
+  $("clearHot").hidden = !!data.public || !hot.length;
   $("hotList").replaceChildren(
     ...hot.map((v, i) => {
       const b = shortcut(v);

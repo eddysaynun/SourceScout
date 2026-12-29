@@ -1,0 +1,12 @@
+{
+  "name": "sourcescout",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run build && node --test cloudflare/worker.test.js",
+    "build": "python3 scripts/cloud_index.py",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": { "wrangler": "4.113.0" }
+}

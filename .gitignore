@@ -18,3 +18,9 @@ testdata/reference.json
 *.db
 *.db-wal
 *.db-shm
+
+# Cloudflare build output and local dev credentials
+.wrangler/
+node_modules/
+.dev.vars*
+cloudflare/generated/
