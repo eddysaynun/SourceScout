@@ -71,7 +71,8 @@ function summarize(q, items, sources, start, cached) {
     verified_groups: new Set(items.filter(checked).map((v) => norm(v.title))).size,
   };
 }
-const cacheKey = (q) => JSON.stringify([2, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
+const cacheKey = (q) =>
+  JSON.stringify([q.kind === "model" ? 3 : 2, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
 export async function search(env, ctx, q, status, emit = () => {}, selection) {
   const start = Date.now(),
     db = env.DB,
@@ -160,7 +161,7 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
         (v) => !v.checked_at && ["model", "torrent", "pdf"].includes(v.type) && !testing.has(v.url),
       );
       for (const v of candidates.slice(0, 2)) {
-        if (testing.size >= 6) break;
+        if (testing.size >= (q.kind === "model" ? 8 : 6)) break;
         testing.add(v.url);
         checks.push(
           (async () => {
@@ -188,7 +189,9 @@ export async function search(env, ctx, q, status, emit = () => {}, selection) {
     size_bytes,
     reported_sha256,
   }));
-  const ttl = items.length ? 1800 : 120;
+  // Do not pin a transient upstream outage for the full half hour.
+  const retryModel = q.kind === "model" && sources.some((s) => s.error);
+  const ttl = items.length && !retryModel ? 1800 : 120;
   await db
     .prepare("INSERT OR REPLACE INTO cache VALUES(?,?,?)")
     .bind(key, JSON.stringify({ items: raw, sources }), now() + ttl)

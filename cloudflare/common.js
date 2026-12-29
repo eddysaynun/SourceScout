@@ -86,6 +86,18 @@ export async function download(url, init = {}, max = 1500000) {
   return raw;
 }
 export const readJSON = async (...args) => JSON.parse(await download(...args));
+// Official anonymous ModelScope endpoints. Retry one other region only on
+// transport errors or 5xx responses, never on an authorization or rate limit.
+export async function modelScope(path) {
+  for (const origin of ["https://www.modelscope.ai", "https://www.modelscope.cn"]) {
+    try {
+      return await readJSON(origin + path, { signal: AbortSignal.timeout(2000) });
+    } catch (error) {
+      if (/^HTTP [234]/.test(error.message) || error instanceof SyntaxError) throw error;
+    }
+  }
+  throw Error("ModelScope unavailable");
+}
 export const repo = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
 export const files = {
   film: /\.(mp4|mkv|avi|mov|m4v|webm|ts)$/i,

@@ -1,4 +1,4 @@
-import { item, readJSON, download, norm, matches, catalog, repo } from "./common.js";
+import { item, readJSON, download, norm, matches, catalog, repo, modelScope } from "./common.js";
 
 const enc = encodeURIComponent;
 export function family(text) {
@@ -90,21 +90,14 @@ function modelProviders(q) {
       return select(list.map((m) => m.id)).map((id) => item(id, "https://huggingface.co/" + id, "model"));
     },
     modelscope: async () => {
-      const r = await readJSON("https://modelscope.cn/api/v1/models", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          Name: name,
-          Owner: org || undefined,
-          Target: "Model",
-          PageNumber: 1,
-          PageSize: 12,
-          SortBy: "Default",
-        }),
-      });
-      return select((r.Data?.Models || []).map((v) => v.Path + "/" + v.Name)).map((id) =>
-        item(id, "https://modelscope.cn/models/" + id, "model"),
-      );
+      const params = new URLSearchParams({ search: name, page_number: "1", page_size: "12" });
+      if (org) params.set("owner", org);
+      const r = await modelScope("/openapi/v1/models?" + params);
+      if (!r.success || !Array.isArray(r.data?.models)) throw Error("ModelScope unavailable");
+      const ids = r.data.models
+        .filter((m) => !m.private && !m.gated && typeof m.id === "string")
+        .map((m) => m.id);
+      return select(ids).map((id) => item(id, "https://modelscope.cn/models/" + id, "model"));
     },
   };
   if (!org || name.toLowerCase().startsWith(org.toLowerCase()))

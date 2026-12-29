@@ -1,4 +1,4 @@
-import { now, files, matches, repo, share, readJSON, shares } from "./common.js";
+import { now, files, matches, repo, share, readJSON, shares, modelScope } from "./common.js";
 
 const selectors = {
   quark: "tr[data-row-key] .filename-text",
@@ -80,12 +80,16 @@ export async function fileCheck(v) {
     u.pathname.startsWith("/models/") &&
     repo.test(u.pathname.slice(8))
   ) {
-    const r = await readJSON(
-      "https://modelscope.cn/api/v1" + u.pathname + "/repo/files?Revision=master&Recursive=true",
+    const r = await modelScope("/api/v1" + u.pathname + "/repo/files?Revision=master&Recursive=true");
+    const weights = (r.Data?.Files || []).filter(
+      (f) => f.Type !== "tree" && files.model.test(f.Name) && Number.isSafeInteger(+f.Size) && +f.Size > 0,
     );
-    const weights = (r.Data?.Files || []).filter((f) => files.model.test(f.Name) && f.Size > 0);
     if (weights.length)
-      return { state: "manifest", size_bytes: weights.reduce((n, f) => n + Number(f.Size), 0) };
+      return {
+        state: "manifest",
+        size_bytes: weights.reduce((n, f) => n + Number(f.Size), 0),
+        files: weights.slice(0, 10).map((f) => ({ name: f.Name, size: String(f.Size) })),
+      };
     return;
   }
   if (

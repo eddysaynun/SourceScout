@@ -26,7 +26,8 @@ PASS = {"file_match", "manifest", "bytes", "readable"}
 def post(path, query):
     # No web marker. Benchmarks should not change the site's popularity chart.
     req = Request(SITE + path, data=json.dumps(query).encode(),
-                  headers={"Content-Type": "application/json"})
+                  headers={"Content-Type": "application/json",
+                           "User-Agent": "SourceScout-Benchmark/1.0 (+https://github.com/eddysaynun/SourceScout)"})
     return urlopen(req, timeout=35)
 
 
