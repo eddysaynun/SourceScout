@@ -25,12 +25,22 @@ var pathID = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/[a-zA-Z0-9_-][a-z
 func item(t, u, k, state string) Item {
 	return Item{URL: u, Title: t, Type: k, Check: Check{State: state}}
 }
+
+type upstreamStatus int
+
+func (s upstreamStatus) Error() string { return fmt.Sprintf("HTTP %d", s) }
+
 func (e *Engine) read(ctx context.Context, u string, body any, out any) error {
-	var b []byte
 	method := "GET"
 	if body != nil {
-		b, _ = json.Marshal(body)
 		method = "POST"
+	}
+	return e.request(ctx, method, u, body, out)
+}
+func (e *Engine) request(ctx context.Context, method, u string, body, out any) error {
+	var b []byte
+	if body != nil {
+		b, _ = json.Marshal(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(b))
 	if err != nil {
@@ -41,7 +51,10 @@ func (e *Engine) read(ctx context.Context, u string, body any, out any) error {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	res, err := e.client.Do(req)
-	if err != nil && method == "GET" && ctx.Err() == nil {
+	if method == "GET" && ctx.Err() == nil && (err != nil || res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504) {
+		if res != nil {
+			res.Body.Close()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -54,7 +67,7 @@ func (e *Engine) read(ctx context.Context, u string, body any, out any) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d", res.StatusCode)
+		return upstreamStatus(res.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	if err != nil {
@@ -68,14 +81,15 @@ func (e *Engine) read(ctx context.Context, u string, body any, out any) error {
 }
 func (e *Engine) pansou(src string) fetcher {
 	return func(ctx context.Context, q Query) ([]Item, error) {
-		body := map[string]any{"kw": q.Q, "src": src, "cloud_types": []string{"quark"}, "res": "all", "conc": 4}
+		types := q.panTypes()
+		body := map[string]any{"kw": q.Q, "src": src, "cloud_types": types, "res": "merge", "conc": 4}
 		if src == "tg" && q.Kind == "book" {
 			body["channels"] = []string{"BooksRealm", "douerpan", "xuexiziliaobaibaoku"}
 		}
 		if src == "tg" && q.Kind == "software" {
 			body["channels"] = []string{"ruanjianfenxiang77", "tgsearchers7"}
 		}
-		type entry struct{ URL, Note, Source string }
+		type entry struct{ URL, Note, Source, Password string }
 		type payload struct {
 			Merged map[string][]entry `json:"merged_by_type"`
 		}
@@ -91,28 +105,44 @@ func (e *Engine) pansou(src string) fetcher {
 			if r.Code != 0 {
 				return nil, fmt.Errorf("PanSou code %d", r.Code)
 			}
-			rows := r.Data.Merged["quark"]
-			if rows == nil {
-				rows = r.Merged["quark"]
-			}
 			var out []Item
-			for _, v := range rows {
-				if m := share.FindStringSubmatch(v.URL); m != nil {
-					it := item(v.Note, quark+m[1], "quark", "unchecked")
+			// Filter locally too. Older PanSou instances can return unrequested types.
+			for _, typ := range types {
+				rows := r.Data.Merged[typ]
+				if rows == nil {
+					rows = r.Merged[typ]
+				}
+				count := 0
+				for _, v := range rows {
+					link := panLink(typ, v.URL, v.Password)
+					if link == "" {
+						continue
+					}
+					state := "link"
+					if typ == "quark" {
+						state = "unchecked"
+					}
+					it := item(v.Note, link, typ, state)
 					if v.Source != "" {
 						it.Sources = []string{v.Source}
 					}
 					out = append(out, it)
-					if len(out) >= 40 {
+					count++
+					if count >= 40 {
 						break
 					}
 				}
 			}
-			if len(out) > 0 || src != "plugin" || n == 1 || !q.Verify {
+			if len(out) > 0 || n == 1 || !q.Verify {
 				return out, nil
 			}
+			// A cold asynchronous cache may still be empty on the first reply.
+			delay := 10 * time.Second
+			if src == "tg" {
+				delay = 2 * time.Second
+			}
 			select {
-			case <-time.After(10 * time.Second):
+			case <-time.After(delay):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -254,7 +284,7 @@ func (e *Engine) crossref(ctx context.Context, q Query) ([]Item, error) {
 	}
 	return out, nil
 }
-func (e *Engine) hf(ctx context.Context, q Query) ([]Item, error) {
+func (e *Engine) hfExact(ctx context.Context, q Query) ([]Item, error) {
 	if !pathID.MatchString(q.Q) {
 		return nil, errors.New("expected org/model")
 	}
@@ -284,7 +314,7 @@ func (e *Engine) hf(ctx context.Context, q Query) ([]Item, error) {
 	}
 	return []Item{it}, nil
 }
-func (e *Engine) ms(ctx context.Context, q Query) ([]Item, error) {
+func (e *Engine) msExact(ctx context.Context, q Query) ([]Item, error) {
 	if !pathID.MatchString(q.Q) {
 		return nil, errors.New("expected org/model")
 	}

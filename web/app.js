@@ -50,7 +50,7 @@ const kinds = {
   book: ["图书", "输入书名", "三体", "红楼梦", "动手学深度学习"],
   software: ["软件", "输入软件名或 GitHub 仓库", "obsproject/obs-studio", "firefox", "vlc"],
   paper: ["论文", "输入完整论文标题", "Attention Is All You Need", "Deep Learning"],
-  model: ["AI 模型", "输入组织名/模型名", "Qwen/Qwen2.5-7B-Instruct", "openai/whisper-small"],
+  model: ["AI 模型", "输入模型名或组织名/模型名", "Qwen/Qwen3.5", "openai/whisper-small"],
   linux: ["系统", "输入 Ubuntu 版本号和类型", "Ubuntu 24.04 desktop", "Ubuntu 24.04 server"],
 };
 const suggestedAliases = {
@@ -75,14 +75,30 @@ const providerNames = {
   ubuntu: "Ubuntu",
   reference: "历史记录",
 };
+const channelNames = new Map([
+  ["official", "官网与目录"],
+  ["quark", "夸克网盘"],
+  ["baidu", "百度网盘"],
+  ["aliyun", "阿里云盘"],
+  ["xunlei", "迅雷云盘"],
+  ["115", "115 网盘"],
+  ["123", "123 云盘"],
+  ["uc", "UC 网盘"],
+  ["tianyi", "天翼云盘"],
+  ["mobile", "移动云盘"],
+  ["pikpak", "PikPak"],
+  ["magnet", "磁力链接"],
+  ["ed2k", "电驴链接"],
+]);
 const status = {
+  link: ["仅链接", ""],
   file_match: ["文件匹配", "pass"],
   bytes: ["文件可读", "pass"],
   readable: ["页面可读", "pass"],
   manifest: ["清单可见", "pass"],
   metadata: ["仅元数据", ""],
   unknown: ["无法确认", "warn"],
-  listed: ["名称待核对", "warn"],
+  listed: ["目录可读", "warn"],
   locked: ["访问受限", "warn"],
   expired: ["已失效", "fail"],
   missing: ["已失效", "fail"],
@@ -90,8 +106,9 @@ const status = {
   unchecked: ["未检测", ""],
 };
 const detailText = {
+  link: "该来源暂不支持有效性检测。",
   file_match: "目录中的名称与文件类型匹配，未下载文件。",
-  listed: "发现目标类型的文件，名称仍需核对。",
+  listed: "目录中有目标格式的文件，文件名或目录名未匹配搜索词，请核对内容。",
   manifest: "仓库列出了权重文件，未下载权重。",
   bytes: "文件开头可读取，未检查完整文件。",
   metadata: "仅返回目录信息。",
@@ -129,11 +146,49 @@ function settings(open) {
   $("options").setAttribute("aria-expanded", String(open));
 }
 $("options").onclick = () => settings($("settings").hidden);
+// An empty selection means all available channels. The category defaults
+// keep non-film queries on the existing official adapters unless opted in.
+const selected = new Set();
+let panConfigured = true;
+function channels() {
+  return selected.size ? [...selected] : [...channelNames.keys()].filter(available);
+}
+function available(id) {
+  return panConfigured || !id || id === "official" || id === "quark";
+}
+function updateChannels() {
+  for (const b of $("channels").children) {
+    const id = b.dataset.id;
+    b.disabled = !available(id);
+    b.title = b.disabled ? "需先配置 PanSou" : "";
+    b.setAttribute("aria-pressed", String(id ? selected.has(id) : !selected.size));
+  }
+  flagOptions();
+}
+function defaultChannels() {
+  selected.clear();
+  if (kind !== "film") selected.add("official");
+  updateChannels();
+}
+for (const [id, name] of [["", "全部"], ...channelNames]) {
+  const b = el("button", name);
+  b.type = "button";
+  b.dataset.id = id;
+  b.onclick = () => {
+    if (!id) selected.clear();
+    else if (!selected.delete(id)) selected.add(id);
+    if (selected.size === [...channelNames.keys()].filter(available).length) selected.clear();
+    updateChannels();
+  };
+  $("channels").append(b);
+}
 function flagOptions() {
   $("q").setCustomValidity("");
   $("options").classList.toggle(
     "custom",
-    $("quark").checked || !$("check").checked || !!$("aliases").value.trim(),
+    (kind === "film" ? selected.size > 0 : selected.size !== 1 || !selected.has("official")) ||
+      !$("check").checked ||
+      !!$("aliases").value.trim(),
   );
 }
 $("settings").oninput = flagOptions;
@@ -152,9 +207,9 @@ function selectKind(k) {
     reset();
     $("q").value = "";
     $("aliases").value = "";
-    flagOptions();
+    kind = k;
+    defaultChannels();
   }
-  kind = k;
   for (const b of $("kinds").children) b.setAttribute("aria-pressed", String(b.dataset.id === k));
   $("q").placeholder = kinds[k][1];
   $("examples").replaceChildren(el("span", "试试"));
@@ -178,6 +233,7 @@ for (const [k, [title]] of Object.entries(kinds)) {
   b.onclick = () => selectKind(k);
   $("kinds").append(b);
 }
+defaultChannels();
 selectKind(kind);
 $("q").oninput = () => {
   $("q").setCustomValidity("");
@@ -193,6 +249,11 @@ async function health() {
     const res = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(4000) });
     if (!res.ok) throw Error();
     const data = await res.json();
+    if (panConfigured !== data.pansou_configured) {
+      panConfigured = data.pansou_configured;
+      for (const id of selected) if (!available(id)) selected.delete(id);
+      updateChannels();
+    }
     label.textContent = "服务在线";
     label.className = "ok";
     label.title = data.pansou_configured ? "已配置 PanSou" : "未配置 PanSou，仅使用网页与官方数据源";
@@ -229,35 +290,55 @@ function human(s) {
   if (/^\d+$/.test(s)) return bytes(Number(s));
   return s.replace(/^([\d.]+)\s*([KMGT])B?$/i, "$1 $2B");
 }
+function sizeBytes(s) {
+  const m = String(s)
+    .trim()
+    .match(/^([\d.]+)\s*([KMGT]?)I?B?$/i);
+  return m ? Number(m[1]) * 1024 ** " KMGT".indexOf(m[2].toUpperCase()) : 0;
+}
 function dimensions(v) {
-  if (v.type === "catalog") return ["—", "—"];
-  if (v.type === "reading") return ["—", "网页"];
   const files = (v.files || []).filter((f) => !f.size?.endsWith("项"));
   const matches = files.filter((f) => extensions[kind].includes(ext(f.name)));
   const main = matches.length ? matches : files;
   const formats = [...new Set(main.map((f) => ext(f.name)).filter(Boolean))];
-  const format =
-    formats.slice(0, 2).join(" / ") || (v.type === "quark" ? "—" : ext(v.url.split("?")[0]) || "—");
-  let size = bytes(v.size_bytes);
-  if (main.length === 1) size = human(main[0].size);
-  if (main.length > 1 && main.every((f) => Number(f.size) > 0))
-    size = bytes(main.reduce((s, f) => s + Number(f.size), 0));
-  return [size, format];
+  if (!formats.length) {
+    const fallback = { reading: "网页", pdf: "PDF", torrent: "TORRENT", magnet: "MAGNET", ed2k: "ED2K" }[
+      v.type
+    ];
+    const format = fallback || (v.type === "installer" && ext(v.url.split("?")[0]));
+    if (format) formats.push(format);
+  }
+  let total = v.size_bytes || 0;
+  const sizes = main.map((f) => sizeBytes(f.size));
+  if (sizes.length && sizes.every((n) => n > 0)) total = sizes.reduce((a, b) => a + b, 0);
+  const size = bytes(total);
+  const range = !total
+    ? "unknown"
+    : total < 100 * 1024 ** 2
+      ? "small"
+      : total < 1024 ** 3
+        ? "medium"
+        : total < 5 * 1024 ** 3
+          ? "large"
+          : "huge";
+  return { size, range, formats: formats.length ? formats : ["未知格式"] };
 }
 function provider(n) {
   return providerNames[n] || n.replace(/^(tg|plugin):/, "");
 }
 function source(v) {
-  if (v.type === "quark") return "夸克网盘";
+  if (channelNames.has(v.type)) return channelNames.get(v.type);
   if (v.url.startsWith("https://arxiv.org/")) return "arXiv";
   return v.sources.map(provider).join(" / ");
 }
-function row(v, article) {
-  const [size, format] = dimensions(v);
-  const [label, tone] =
-    v.state === "unchecked" && current && started.verify && !v.reason
-      ? ["检测中", "wait"]
-      : status[v.state] || status.unknown;
+function statusGroup(state) {
+  if (state === "expired" || state === "missing") return "expired";
+  if (state === "listed") return "listed";
+  const tone = status[state]?.[1];
+  return tone === "pass" || tone === "warn" ? tone : state;
+}
+function row(v, article, { size, formats }, [label, tone]) {
+  const format = formats[0] === "未知格式" ? "—" : formats.join(" / ");
   const line = el("div", "", "line"),
     title = el("button", "", "title"),
     glyph = el("span", "", "glyph");
@@ -268,6 +349,7 @@ function row(v, article) {
   title.append(glyph, titleText);
   title.title = "查看文件与来源";
   const state = el("span", "", `state ${tone}`);
+  state.title = reasons[v.reason] || detailText[v.state] || label;
   state.append(icon(["pass", "fail", "wait"].includes(tone) ? tone : "info", 15), label);
   const tools = el("div", "", "tools"),
     detail = el("div", "", "detail");
@@ -281,7 +363,7 @@ function row(v, article) {
   const src = el("span", source(v), "source");
   const evidence = v.sources.map(provider).join(" / ");
   src.title = evidence;
-  if (v.type === "quark") {
+  if (channelNames.has(v.type)) {
     const first = v.sources.find((n) => /^(tg|plugin):/.test(n)) || v.sources[0];
     src.append(el("small", provider(first)));
   }
@@ -302,7 +384,8 @@ function row(v, article) {
   if (v.reported_sha256) detail.append(el("p", "SHA-256　" + v.reported_sha256));
   if (v.possible_mirrors?.length)
     detail.append(el("p", v.reported_sha256 ? "另有相同摘要的下载地址" : "另有疑似重复的分享"));
-  if (/^https:\/\//i.test(v.url)) {
+  const https = /^https:\/\//i.test(v.url);
+  if (https || v.type === "magnet" || v.type === "ed2k") {
     const copy = el("button", "", "icon");
     copy.title = "复制链接";
     copy.setAttribute("aria-label", copy.title);
@@ -317,7 +400,7 @@ function row(v, article) {
       }
     };
     tools.append(copy);
-    if (tone !== "fail") {
+    if (https && tone !== "fail") {
       const link = el("a", "", "icon");
       link.href = v.url;
       link.rel = "noopener noreferrer";
@@ -331,35 +414,99 @@ function row(v, article) {
   }
   article.replaceChildren(line, detail);
 }
+const filters = [...$("filters").querySelectorAll("select")];
+function clearFilters() {
+  for (const f of filters) f.value = "";
+}
+function syncOptions(select, values) {
+  const list = [...values].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const chosen = select.value;
+  // Preserve an active filter while verification changes the available values.
+  if (chosen && !values.has(chosen)) list.push(chosen);
+  if (
+    select.options.length === list.length + 1 &&
+    list.every((v, i) => select.options[i + 1].value === v)
+  )
+    return;
+  select.replaceChildren(select.options[0], ...list.map((name) => new Option(name, name)));
+  select.value = chosen;
+}
+function sourceError(error) {
+  if (/timeout|deadline exceeded/i.test(error)) return "超时";
+  if (/HTTP (401|403)/.test(error)) return "访问受限";
+  if (/HTTP 429/.test(error)) return "请求过于频繁";
+  return error.match(/HTTP \d{3}/)?.[0] || "请求失败";
+}
 function render() {
   const container = $("rows"),
     previous = new Map([...container.children].map((a) => [a.dataset.url, a]));
-  let visible = 0;
+  const sources = new Set(),
+    formats = new Set();
+  const src = $("sourceFilter").value,
+    format = $("formatFilter").value,
+    range = $("sizeFilter").value,
+    state = $("statusFilter").value;
+  let visible = 0,
+    pending = 0,
+    expired = 0;
   for (const v of rows.values()) {
-    if ($("only").checked && status[v.state]?.[1] !== "pass") continue;
+    if (current && started.verify && v.state === "unchecked" && !v.reason) {
+      pending++;
+      continue;
+    }
+    const d = dimensions(v),
+      origin = source(v),
+      group = statusGroup(v.state);
+    const isExpired = group === "expired";
+    if (isExpired) expired++;
+    sources.add(origin);
+    for (const f of d.formats) formats.add(f);
+    if (
+      (src && src !== origin) ||
+      (format && !d.formats.includes(format)) ||
+      (range && range !== d.range) ||
+      (state ? state !== "all" && state !== group : isExpired)
+    )
+      continue;
     const article = previous.get(v.url) || el("article");
     article.dataset.url = v.url;
     previous.delete(v.url);
-    if (article.item !== v || article.busy !== !!current) {
+    if (article.item !== v) {
       article.item = v;
-      article.busy = !!current;
-      row(v, article);
+      row(v, article, d, status[v.state] || status.unknown);
     }
     if (container.children[visible] !== article)
       container.insertBefore(article, container.children[visible] || null);
     visible++;
   }
   for (const a of previous.values()) a.remove();
-  $("count").textContent = visible;
+  syncOptions($("sourceFilter"), sources);
+  syncOptions($("formatFilter"), formats);
+  const filtered = filters.some((f) => f.value);
+  for (const f of filters) f.classList.toggle("picked", !!f.value);
+  const finished = rows.size - pending;
+  $("filters").hidden = !finished && !filtered;
+  if (current) {
+    const waiting = [...stats.values()].some((s) => !s);
+    const phase = waiting ? "搜索中…" : pending ? "正在检测…" : "正在整理…";
+    $("progress").textContent = pending ? pending + " 条待检测 · " + phase : phase;
+  }
+  $("statusFilter").options[0].textContent = expired ? "隐藏失效 (" + expired + ")" : "隐藏失效";
+  $("clearFilters").hidden = !filtered;
+  $("count").textContent = filtered ? visible + " / " + finished : visible;
   $("table").hidden = !visible;
   $("empty").hidden = !!visible;
   $("empty").textContent = current
-    ? "正在查找匹配的资源…"
+    ? pending
+      ? "正在核对候选链接，检测完成后逐条显示…"
+      : "正在查找匹配的资源…"
     : message
       ? ""
-      : $("only").checked
-        ? "没有检测通过的结果，试试关闭筛选。"
-        : "没有匹配的资源，试试其他关键词或类别。";
+      : !filtered && expired && expired === finished
+        ? "已检测的链接均已失效，可在状态筛选中查看。"
+        : filtered
+          ? "没有符合筛选条件的结果。"
+          : "没有匹配的资源，试试其他关键词或类别。";
   $("stop").hidden = !current;
   $("error").hidden = !message;
   $("error").textContent = message;
@@ -372,7 +519,7 @@ function render() {
     ...[...stats].map(([n, s]) => {
       const part = el(
         "span",
-        provider(n) + "　" + (!s ? "检索中" : s.error ? "请求失败" : s.count + " 条"),
+        provider(n) + "　" + (!s ? "检索中" : s.error ? sourceError(s.error) : s.count + " 条"),
         s?.error ? "fail" : "",
       );
       if (s?.error) part.title = s.error;
@@ -380,7 +527,11 @@ function render() {
     }),
   );
 }
-$("only").onchange = render;
+$("filters").onchange = render;
+$("clearFilters").onclick = () => {
+  clearFilters();
+  render();
+};
 $("stop").onclick = () => {
   current?.abort();
   current = null;
@@ -401,12 +552,19 @@ function receive(type, data) {
   if (type === "done") {
     rows = new Map(data.items.map((v) => [v.url, v]));
     current = null;
-    $("progress").textContent = `${data.verified_groups} 组通过检测 · ${(data.ms / 1000).toFixed(1)} 秒`;
-    if (!started.verify) $("progress").textContent = "搜索完成";
-    if (!rows.size && data.sources.some((s) => s.error)) message = "部分来源请求失败，暂未找到结果。";
-  } else {
-    const waiting = [...stats.values()].some((s) => !s);
-    $("progress").textContent = waiting ? "搜索中…" : started.verify ? "正在检测…" : "正在整理…";
+    const summary = [];
+    const listed = data.items.filter((v) => v.state === "listed").length;
+    if (started.verify && data.verified_groups) summary.push(data.verified_groups + " 组通过检测");
+    if (listed) summary.push(listed + " 个目录可读");
+    if (!summary.length) summary.push("搜索完成");
+    summary.push(data.ms < 100 ? "不到 0.1 秒" : (data.ms / 1000).toFixed(1) + " 秒");
+    $("progress").textContent = summary.join(" · ");
+    if (!rows.size && data.sources.some((s) => s.error)) {
+      message = data.sources.every((s) => s.error)
+        ? "所有来源查询失败，请稍后重试。"
+        : "部分来源查询失败，暂未找到结果。";
+      $("sources").open = true;
+    }
   }
   render();
 }
@@ -418,7 +576,13 @@ async function stream(request, signal) {
     body: JSON.stringify(request),
   });
   if (!response.ok)
-    throw Error(response.status === 429 ? "服务繁忙，请稍后再试。" : "请检查关键词和别名长度。");
+    throw Error(
+      response.status === 503
+        ? "所选来源需要配置 PanSou。"
+        : response.status === 429
+          ? "服务繁忙，请稍后再试。"
+          : "请检查关键词和别名长度。",
+    );
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   while (true) {
@@ -449,13 +613,14 @@ $("form").onsubmit = async (ev) => {
     $("q").reportValidity();
     return;
   }
-  const channel = $("quark").checked ? "quark" : "";
-  if (!channel && kind === "model" && !/^[\w.-]+\/[\w.-]+$/.test(q)) {
-    $("q").setCustomValidity("请使用组织名/模型名，例如 Qwen/Qwen2.5-7B-Instruct");
+  const requested = channels(),
+    official = requested.includes("official");
+  if (official && kind === "model" && !/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?$/.test(q)) {
+    $("q").setCustomValidity("请输入模型名或组织名/模型名，例如 Qwen3.5");
     $("q").reportValidity();
     return;
   }
-  if (!channel && kind === "linux" && !/\b\d{2}\.\d{2}\b/.test(q)) {
+  if (official && kind === "linux" && !/\b\d{2}\.\d{2}\b/.test(q)) {
     $("q").setCustomValidity("请输入 Ubuntu 版本，例如 Ubuntu 24.04");
     $("q").reportValidity();
     return;
@@ -464,9 +629,9 @@ $("form").onsubmit = async (ev) => {
   const controller = new AbortController();
   current = controller;
   started = {
-    q: kind === "linux" && !channel && !/ubuntu/i.test(q) ? "Ubuntu " + q : q,
+    q: kind === "linux" && official && !/ubuntu/i.test(q) ? "Ubuntu " + q : q,
     kind,
-    channel,
+    channels: requested,
     aliases,
     verify: $("check").checked,
   };
@@ -475,7 +640,7 @@ $("form").onsubmit = async (ev) => {
   message = "";
   document.body.classList.add("active");
   $("results").hidden = false;
-  $("only").checked = false;
+  clearFilters();
   $("progress").textContent = "搜索中…";
   $("sources").open = false;
   settings(false);

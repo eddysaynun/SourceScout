@@ -80,7 +80,7 @@ func TestPan(t *testing.T) {
 	}))
 	defer s.Close()
 	e := Engine{client: s.Client(), pan: s.URL}
-	rows, err := e.pansou("tg")(context.Background(), Query{Q: "foo"})
+	rows, err := e.pansou("tg")(context.Background(), Query{Q: "foo", Kind: "film"})
 	if err != nil || len(rows) != 1 || rows[0].URL != quark+"abcDEF" {
 		t.Fatal(rows, err)
 	}

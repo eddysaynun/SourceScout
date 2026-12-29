@@ -57,7 +57,7 @@
           <button class="submit" type="submit">搜索</button>
         </div>
         <div id="settings" hidden>
-          <label><input type="checkbox" id="quark" /> 仅搜夸克网盘</label>
+          <div id="channels" role="group" aria-label="搜索来源，可多选"></div>
           <label><input type="checkbox" id="check" checked /> 自动检测</label>
           <label class="alias"
             >别名<input id="aliases" placeholder="多个别名用逗号分隔" maxlength="260"
@@ -70,12 +70,51 @@
           <h1>搜索结果 <span id="count"></span></h1>
           <span id="progress" role="status"></span>
           <button id="stop" type="button">停止</button>
-          <label class="filter"><input type="checkbox" id="only" /> 仅显示检测通过</label>
         </div>
         <details id="sources">
-          <summary id="stats"></summary>
+          <summary>
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+              <path
+                d="m6 3.5 4.5 4.5L6 12.5"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span id="stats"></span>
+          </summary>
           <div id="providers"></div>
         </details>
+        <div id="filters" role="group" aria-label="筛选结果" hidden>
+          <select id="sourceFilter" aria-label="来源">
+            <option value="">全部来源</option>
+          </select>
+          <select id="formatFilter" aria-label="格式">
+            <option value="">全部格式</option>
+          </select>
+          <select id="sizeFilter" aria-label="大小">
+            <option value="">全部大小</option>
+            <option value="small">小于 100 MB</option>
+            <option value="medium">100 MB 至 1 GB</option>
+            <option value="large">1 至 5 GB</option>
+            <option value="huge">5 GB 及以上</option>
+            <option value="unknown">大小未知</option>
+          </select>
+          <select id="statusFilter" aria-label="检测状态">
+            <option value="">隐藏失效</option>
+            <option value="all">全部状态</option>
+            <option value="pass">检测通过</option>
+            <option value="listed">目录可读</option>
+            <option value="unchecked">未检测</option>
+            <option value="link">仅链接</option>
+            <option value="metadata">仅元数据</option>
+            <option value="warn">待确认</option>
+            <option value="expired">已失效</option>
+            <option value="wrong_type">类型不符</option>
+          </select>
+          <button id="clearFilters" type="button" hidden>清除筛选</button>
+        </div>
         <div id="error" role="alert" hidden></div>
         <div id="table">
           <div class="line headings">

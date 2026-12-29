@@ -1,0 +1,100 @@
+"""Offline browser regression test. Serve the same UI with controlled SSE timing."""
+import json
+import os
+import threading
+import unittest
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+class Fixture(SimpleHTTPRequestHandler):
+    def __init__(self, *args):
+        super().__init__(*args, directory=str(WEB))
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != "/health":
+            return super().do_GET()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"pansou_configured": true}')
+
+    def do_POST(self):
+        def send(event, data):
+            self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        self.server.query = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        candidates = [
+            dict(title="Example", type="quark", sources=["pan:tg"], state="unchecked",
+                 url=f"https://pan.quark.cn/s/sample{i}")
+            for i in range(3)
+        ]
+        stat = dict(source="pan:tg", count=3)
+        send("start", ["pan:tg"])
+        send("source", dict(stat=stat, items=candidates))
+        if not self.server.check.wait(10):
+            return
+        candidates[0].update(state="expired")
+        candidates[1].update(state="listed", files=[dict(name="1.mp4", size="1.2G")])
+        for item in candidates[:2]:
+            send("checked", item)
+        if not self.server.finish.wait(10):
+            return
+        candidates[2].update(state="file_match", files=[dict(name="Example.mkv", size="80M")])
+        send("checked", candidates[2])
+        send("done", dict(items=candidates, sources=[stat], ms=2000, verified_groups=1))
+
+
+class WebTest(unittest.TestCase):
+    def test_stream_and_filters(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, sync_playwright() as pw:
+            server.check = threading.Event()
+            server.finish = threading.Event()
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            browser = pw.chromium.launch(channel=os.getenv("CHROME_CHANNEL", "chrome") or None)
+            page = browser.new_page(viewport={"width": 375, "height": 800})
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            page.click("#options")
+            for name in ("quark", "baidu"):
+                page.click(f'#channels [data-id="{name}"]')
+            page.fill("#q", "Example")
+            page.click(".submit")
+            rows = page.locator("#rows article")
+            expect(page.locator("#progress")).to_contain_text("3 条待检测")
+            self.assertEqual(server.query["channels"], ["quark", "baidu"])
+            expect(rows).to_have_count(0)
+            page.locator("summary").press("Enter")
+            expect(page.locator("#providers")).to_be_visible()
+            server.check.set()
+            expect(rows).to_have_count(1)
+            expect(rows).to_contain_text("目录可读")
+            page.select_option("#formatFilter", "MP4")
+            page.select_option("#sizeFilter", "large")
+            server.finish.set()
+            expect(page.locator("#stop")).to_be_hidden()
+            expect(rows).to_have_count(1)
+            expect(page.locator("#count")).to_have_text("1 / 3")
+            page.click("#clearFilters")
+            expect(rows).to_have_count(2)
+            page.select_option("#statusFilter", "expired")
+            expect(rows).to_have_count(1)
+            expect(rows).to_contain_text("已失效")
+            page.select_option("#statusFilter", "pass")
+            expect(rows).to_contain_text("文件匹配")
+            self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+            browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

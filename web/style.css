@@ -48,6 +48,7 @@ body {
   display: none !important;
 }
 button,
+select,
 input {
   font: inherit;
   color: inherit;
@@ -73,6 +74,7 @@ input {
 button:focus-visible,
 a:focus-visible,
 summary:focus-visible,
+select:focus-visible,
 input:focus-visible {
   outline: 3px solid #799afa;
   outline-offset: 3px;
@@ -286,6 +288,32 @@ form {
   border: 1px solid var(--line);
   border-radius: 14px;
 }
+#channels {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+#channels button {
+  font-size: 13px;
+  padding: 7px 0;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+#channels button:hover {
+  background: var(--bg);
+}
+#channels button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--blue);
+  font-weight: 600;
+}
+#channels button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 label {
   cursor: pointer;
   gap: 7px;
@@ -338,27 +366,75 @@ h1 {
   font-variant-numeric: tabular-nums;
 }
 #progress,
-.filter,
 #sources,
 #empty {
   font-size: 13px;
   color: var(--soft);
 }
-.filter {
-  margin-left: auto;
+#filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+  font-size: 13px;
+}
+#filters select {
+  appearance: none;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  width: 126px;
+  border-radius: 9px;
+  padding: 7px 27px 7px 11px;
+  border: 1px solid var(--line);
   color: var(--copy);
+  background: var(--paper) url("/chevron.svg") no-repeat right 9px center / 15px;
+}
+#filters select:hover {
+  border-color: var(--blue);
+}
+#filters select.picked {
+  color: var(--blue);
+  background-color: var(--tint);
+}
+#filters #sizeFilter,
+#filters #statusFilter {
+  width: 150px;
+}
+#clearFilters {
+  color: var(--blue);
+  padding: 0 6px;
+}
+#clearFilters:hover {
+  text-decoration: underline;
 }
 #stop {
   color: var(--blue);
   font-size: 13px;
 }
 #sources {
-  margin: 9px 0 18px;
+  margin: 5px 0 14px;
   overflow-wrap: anywhere;
 }
 summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  list-style: none;
+  border-radius: 5px;
   width: fit-content;
   cursor: pointer;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary svg {
+  transition: transform 0.16s ease;
+}
+#sources[open] summary svg {
+  transform: rotate(90deg);
 }
 summary:hover {
   color: var(--blue);
@@ -499,6 +575,9 @@ article {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  summary svg {
+    transition: none;
+  }
   .spin {
     animation: none;
   }
@@ -588,8 +667,31 @@ article {
     gap: 10px 15px;
     margin: 18px auto;
   }
+  #channels {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px 2px;
+  }
+  #channels button {
+    font-size: 12px;
+  }
   #settings {
+    padding: 12px;
+    gap: 12px;
     font-size: 13px;
+  }
+  #filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  #filters select,
+  #filters #sizeFilter,
+  #filters #statusFilter {
+    width: 100%;
+    font-size: 12px;
+  }
+  #clearFilters {
+    justify-self: start;
   }
   .active form {
     margin: 14px auto 25px;
@@ -600,7 +702,6 @@ article {
   h1 {
     font-size: 17px;
   }
-  .filter,
   #progress,
   #stop {
     font-size: 12px;
@@ -610,6 +711,7 @@ article {
     width: 100%;
   }
   .line {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 22%) auto;
     font-size: 12px;
     gap: 10px;
   }
@@ -625,6 +727,9 @@ article {
   }
 }
 @media (max-width: 380px) {
+  #channels {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   #health {
     font-size: 0;
     border: none;

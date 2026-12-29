@@ -4,9 +4,11 @@
 
 ## 网页试搜
 
-启动后打开 [SourceScout](http://127.0.0.1:18770/)，选择类别，输入关键词或点击示例。点搜索框旁的调节图标可以限定夸克、关闭检测、填写别名。点击结果标题展开来源、文件列表和检测说明。按「停止」保留已经返回的结果，再发起搜索会取消旧请求。
+启动后打开 [SourceScout](http://127.0.0.1:18770/)，选择类别，输入关键词或点击示例。点搜索框旁的调节图标可多选来源、关闭检测、填写别名。影视默认查询全部已配置的来源，其他类别默认只查官网与目录。切换类别时恢复该类别的默认选择。点击结果标题展开来源、文件列表和检测说明。按「停止」保留已经返回的结果，再发起搜索会取消旧请求。
 
-大小未知时显示「—」。HTTP 206 按 Content-Range 的总量展示，不能用响应片段长度。网盘展示主文件大小，模型在各个权重文件大小都已知时求和。「仅显示检测通过」包括文件名及类型匹配、文件开头可读、阅读页可访问和权重清单可见，不保证完整下载或文件安全。
+结果支持来源、格式、大小、检测状态组合筛选，不会重新请求上游。开启自动检测时，待检项先显示数量，检测完成后逐条展示。默认隐藏明确失效的链接，选择「全部状态」或「已失效」可查看。
+
+大小未知时显示「—」。HTTP 206 按 Content-Range 的总量展示，不能用响应片段长度。网盘展示主文件大小，模型在各个权重文件大小都已知时求和。「检测通过」包括文件名及类型匹配、文件开头可读、阅读页可访问和权重清单可见，不保证完整下载或文件安全。
 
 ### 流式接口
 
@@ -57,9 +59,10 @@ curl -sS http://127.0.0.1:18770/search -H 'Content-Type: application/json' \
 | 字段 | 意义 |
 |---|---|
 | q / kind | 必填。类别为 film、book、paper、software、linux、model |
-| channel | 可省略。quark 严格限定夸克，不会拿官网 PDF 填充网盘结果 |
+| channels | 来源数组，例如 `["quark","baidu","115"]`。可选 official（官网与目录）、quark、baidu、aliyun、xunlei、115、123、uc、tianyi、mobile、pikpak、magnet、ed2k |
+| channel | 兼容单来源写法，与 channels 二选一。两者均省略时保留原 API 行为，影视查 official 和 quark，其他类别只查 official |
 | aliases | 最多 5 个别名，用于名称匹配。当前需要调用方提供译名。软件指定 owner/repo 时首个别名作为 Homebrew token |
-| verify | 默认 false，返回候选及上游已有的元数据。true 增加目录或文件探测，插件首次为空时延迟 10 秒复查一次 |
+| verify | 默认 false，返回候选及上游已有的元数据。true 增加目录或文件探测，公开频道和插件首次为空时分别延迟 2 秒和 10 秒复查一次 |
 | include_known | 默认 false。仅用于电影回归，将配置文件中的历史分享加入复核并标 reference。历史独有链接不进入 live_urls 或 live_verified_groups |
 
 `GET /health` 只检查本进程配置。`POST /search` 返回 sources 的记录数、耗时和异常，某一路失败不会中止其他来源。空结果需结合 error 判断。raw 含所有记录，unique_urls 按规范 URL 合并，groups 合并同摘要或疑似镜像，items 保留全部独立链接供审计。默认按证据强弱排序，镜像降权。真正在库内去重可用 possible_mirrors 的对应关系。时间单位为毫秒。
@@ -68,16 +71,17 @@ curl -sS http://127.0.0.1:18770/search -H 'Content-Type: application/json' \
 
 | kind | 适配器 | 范围 |
 |---|---|---|
-| film | PanSou 频道、插件、一个公开站点搜索，另可查 Wikidata | 不限渠道时才查 Wikidata。使用内置的频道和插件配置，未接通用商业搜索 API |
+| film | PanSou 频道、插件、一个公开站点搜索，另可查 Wikidata | 选中 official 时查询 Wikidata。使用内置的频道和插件配置，未接通用商业搜索 API |
 | book | Open Library、中文维基文库、动手学深度学习官网 | 书目和阅读页按规范化题名匹配。作者站适配器只覆盖该教材 |
 | software | GitHub Releases、Homebrew Cask | 支持仓库全名或名称检索。GitHub 至多 6 个安装包，探测限制为配置的可信主机 |
 | linux | Ubuntu 发布目录 | 如 Ubuntu 24.04 desktop，取 amd64 种子，不连入 BT 网络 |
 | paper | OpenAlex、Crossref、arXiv | 标题匹配，保留不同 DOI；从标准 arXiv DOI 推导 PDF 并探测。基准另核对论文编号 |
-| model | Hugging Face、ModelScope | 传 org/model，检查文件列表是否含权重，不下载模型 |
+| model | Hugging Face、ModelScope | 可搜模型名、系列或 org/model。精确查询返回 401 或 404 时按组织和系列检索，每站最多 6 个候选。只查权重清单 |
 
 ### 证据与限制
 
-- `file_match` 代表目录内有目标扩展名，且文件名、目录名或同目录 NFO 文件名中能匹配题名或别名。`listed` 仅确定文件类型。未识别缩写时宁可降权。尚无法判定正片、预告片、伪装文件或同名作品。
+- `link` 表示仅链接。除夸克外的网盘和磁力、电驴链接由 PanSou 提供，实际覆盖取决于上游，暂不检测有效性。磁力、电驴仅供复制。
+- `file_match` 代表目录内有目标扩展名，且文件名、目录名或同目录 NFO 文件名中能匹配题名或别名。`listed` 表示「目录可读」，仅确定文件类型，未确认名称，不计入通过。未识别缩写时宁可降权。尚无法判定正片、预告片、伪装文件或同名作品。
 - `bytes` 代表读取最多前 1024 字节，检查 PDF 标志、种子结构，或安装包的二进制响应。`readable` 检查阅读页标题与正文标记。`manifest` 代表可见权重文件名，`metadata` 仅书目或作品条目。无完整性、可执行安全或可分发性保证。
 - `expired`、`missing` 为明确失效，`locked` 需要权限或验证，`wrong_type` 为所检查目录中不含目标类型。`unknown` 为超时、未识别响应或目录检查不全。`unchecked` 未做探测。浏览器不登录、不下载、不执行附件，只展开单一路径最多 3 层，每次最多检查 16 个分享。多级或虚拟滚动目录可能漏项。
 - 同一分享 ID 合并来源。安装包使用发布方报告的 SHA-256，未自行计算。无哈希的单文件分享仅在文件名、展示大小和修改时间均相同的情况下判为疑似镜像。多文件集合不按第一项合并。
@@ -88,6 +92,7 @@ curl -sS http://127.0.0.1:18770/search -H 'Content-Type: application/json' \
 ```sh
 go test -race ./...
 go vet ./...
+python3 scripts/test_web.py  # 离线浏览器测试，需要 Playwright 和 Chrome
 go test -run '^$' -bench=. -benchmem
 
 # 全部联网用例。写入 reports/，覆盖同名旧记录

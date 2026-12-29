@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,11 +15,12 @@ import (
 )
 
 type Query struct {
-	Q       string   `json:"q"`
-	Kind    string   `json:"kind"`
-	Channel string   `json:"channel,omitempty"`
-	Aliases []string `json:"aliases,omitempty"`
-	Verify  bool     `json:"verify"`
+	Q        string   `json:"q"`
+	Kind     string   `json:"kind"`
+	Channel  string   `json:"channel,omitempty"`
+	Channels []string `json:"channels,omitempty"`
+	Aliases  []string `json:"aliases,omitempty"`
+	Verify   bool     `json:"verify"`
 	// Explicitly opt in to the independent reference set for rechecking old links.
 	IncludeKnown bool `json:"include_known,omitempty"`
 }
@@ -113,17 +115,49 @@ func (q Query) validate() error {
 	default:
 		return errors.New("kind: film/book/software/paper/model/linux")
 	}
-	if q.Channel != "" && q.Channel != "quark" {
-		return errors.New("channel must be omitted or quark")
+	if q.Channel != "" && len(q.Channels) > 0 {
+		return errors.New("use either channel or channels")
+	}
+	seen := map[string]bool{}
+	for _, name := range q.selectedChannels() {
+		if name != "official" && !validPanType(name) || seen[name] {
+			return errors.New("unknown or repeated channel")
+		}
+		seen[name] = true
 	}
 	if q.IncludeKnown && q.Kind != "film" {
 		return errors.New("reference set only available for film")
 	}
 	return nil
 }
+
+// Keep the original API defaults for clients that omit both fields.
+func (q Query) selectedChannels() []string {
+	if len(q.Channels) != 0 {
+		return q.Channels
+	}
+	if q.Channel != "" {
+		return []string{q.Channel}
+	}
+	if q.Kind == "film" {
+		return []string{"official", "quark"}
+	}
+	return []string{"official"}
+}
+
+func (q Query) panTypes() []string {
+	var types []string
+	for _, c := range q.selectedChannels() {
+		if c != "official" {
+			types = append(types, c)
+		}
+	}
+	return types
+}
+
 func (e *Engine) providers(q Query) map[string]fetcher {
 	p := map[string]fetcher{}
-	if q.Channel == "" {
+	if slices.Contains(q.selectedChannels(), "official") {
 		switch q.Kind {
 		case "film":
 			p["wikidata"] = e.wikiData
@@ -144,11 +178,12 @@ func (e *Engine) providers(q Query) map[string]fetcher {
 			p["ubuntu"] = e.ubuntu
 		}
 	}
-	if q.Channel == "quark" || q.Kind == "film" {
-		if e.pan != "" {
-			p["pan:tg"] = e.pansou("tg")
-			p["pan:plugin"] = e.pansou("plugin")
-		}
+	types := q.panTypes()
+	if len(types) > 0 && e.pan != "" {
+		p["pan:tg"] = e.pansou("tg")
+		p["pan:plugin"] = e.pansou("plugin")
+	}
+	if slices.Contains(types, "quark") {
 		p["web:dizhu"] = e.posts
 		if q.IncludeKnown {
 			p["reference"] = func(_ context.Context, q Query) (out []Item, err error) {
@@ -280,7 +315,7 @@ func fingerprint(kind string, v Item) string {
 
 func rank(r *Result) {
 	groups := map[string]int{}
-	scores := map[string]int{"file_match": 9, "bytes": 9, "readable": 9, "manifest": 8, "listed": 5, "metadata": 4, "unchecked": 3, "unknown": 2, "locked": 1}
+	scores := map[string]int{"file_match": 9, "bytes": 9, "readable": 9, "manifest": 8, "listed": 5, "metadata": 4, "unchecked": 3, "link": 3, "unknown": 2, "locked": 1}
 	for i := range r.Items {
 		v := &r.Items[i]
 		v.score = scores[v.State]
@@ -337,6 +372,11 @@ func (e *Engine) routes() http.Handler {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		providers := e.providers(q)
+		if len(providers) == 0 {
+			http.Error(w, "no configured source for selected channels", http.StatusServiceUnavailable)
+			return
+		}
 		select {
 		case e.slots <- struct{}{}:
 			defer func() { <-e.slots }()
@@ -347,10 +387,10 @@ func (e *Engine) routes() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 140*time.Second)
 		defer cancel()
 		if r.URL.Path == "/search/stream" {
-			e.stream(ctx, w, q, e.providers(q))
+			e.stream(ctx, w, q, providers)
 			return
 		}
-		respond(w, e.search(ctx, q, e.providers(q)))
+		respond(w, e.search(ctx, q, providers))
 	}
 	mux.HandleFunc("POST /search", searchHandler)
 	mux.HandleFunc("POST /search/stream", searchHandler)

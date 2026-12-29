@@ -95,7 +95,7 @@ func TestWebAndStreamRoutes(t *testing.T) {
 	}
 	for _, path := range []string{"/search", "/search/stream"} {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", path, strings.NewReader(`{"q":"bad","kind":"model"}`))
+		r := httptest.NewRequest("POST", path, strings.NewReader(`{"q":"bad!","kind":"model"}`))
 		r.Header.Set("Content-Type", "application/json")
 		h.ServeHTTP(w, r)
 		if w.Code != 200 {
