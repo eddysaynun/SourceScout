@@ -105,7 +105,7 @@ export async function modelScope(path) {
   }
   throw Error("ModelScope unavailable");
 }
-export const repo = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
+export { repo } from "../web/query.js";
 export const files = {
   media: /\.(jpe?g|png|webp|og[agv]|mp3|mp4|wav|webm|mov|tiff)$/i,
   film: /\.(mp4|mkv|avi|mov|m4v|webm|ts)$/i,

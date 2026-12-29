@@ -1,4 +1,4 @@
-import { compact, keywords, synonyms, identifier, modelName } from "../web/query.js";
+import { compact, keywords, synonyms, identifier, modelName, repo } from "../web/query.js";
 import { attributes } from "../web/attributes.js";
 
 // Expand a title independently of format qualifiers. Limit both the number
@@ -20,9 +20,9 @@ const formats = {
 };
 function expanded(q, id) {
   const text = q.q.normalize("NFKC").trim();
+  // A versioned ID must not silently turn into a broad title query.
+  if (id?.kind === "paper" && q.kind === "paper") return new Set([id.q, ...(q.aliases || [])]);
   const choices = new Set([text, ...(q.aliases || []), ...synonyms(q.kind, text)]);
-  if (id?.type === "arxiv")
-    for (const name of synonyms("paper", "arxiv:" + id.q.split("v")[0])) choices.add(name);
   if (q.kind === "model") choices.add(modelName(text));
   if (q.kind === "film" || q.kind === "software") {
     const title = text
@@ -61,14 +61,31 @@ function constraints(q) {
   const clean = q.q.trim().normalize("NFKC");
   const numbers = titleKind && !identifier(clean) ? clean.match(/(?<![\d.])\d{2,4}(?![\d.a-z])/gi) || [] : [];
   const brief = titleKind && /^[a-z]{2,4}$/i.test(clean) ? clean : null;
-  const spec = { fields, version, numbers, brief };
+  const project = q.kind === "software" && repo.test(clean) ? clean.toLowerCase() : "";
+  // Short package names may also be aliases of full repository IDs. Treat
+  // these as words, preserving longer exact aliases such as OBSStudio.
+  const packages = q.kind === "software" && plan(q).some((v) => /^[a-z]{2,4}$/.test(v.key)) ? plan(q) : null;
+  const spec = { fields, version, numbers, brief, project, packages };
   intent.set(q, spec);
   return spec;
 }
 // A substring is insufficient for typed values. "7B" occurs in "17B",
 // "0.7B", etc. Missing metadata stays unknown, conflicting metadata does not.
 export function compatible(q, title) {
-  const { fields, version, numbers, brief } = constraints(q);
+  const { fields, version, numbers, brief, packages, project } = constraints(q);
+  if (project && repo.test(title.trim()) && title.trim().toLowerCase() !== project) return false;
+  if (packages) {
+    const key = compact(title);
+    const hits = packages.filter((v) => matchesTerm([v], key));
+    if (hits.length && hits.every((v) => /^[a-z]{2,4}$/.test(v.key))) {
+      const words =
+        title
+          .normalize("NFKC")
+          .toLowerCase()
+          .match(/[a-z]+/g) || [];
+      if (!hits.some((v) => words.includes(v.key))) return false;
+    }
+  }
   if (brief || numbers.length) {
     const text = title.normalize("NFKC");
     if (numbers.length) {
@@ -222,7 +239,9 @@ export function ranked(q, items, quality = {}, limit = items.length) {
         variants.some((v) => v.key === a || (v.parts.length === 2 && v.parts[1] + v.parts[0] === a)),
       );
       const authorScore = exact
-        ? 116
+        ? q.kind === "book" && variants.some((v) => v.parts.length >= 2)
+          ? 150
+          : 116
         : 0.85 *
           Math.max(...authors.map((name) => lexical(variants, name + " " + key, weights, avgLength).score));
       if (authorScore > score) {
@@ -231,6 +250,10 @@ export function ranked(q, items, quality = {}, limit = items.length) {
       }
     }
     if (preferFeature && extra.test(v.title)) score -= 42;
+    // A curated long title disambiguates acronyms such as LoRA. Exact
+    // publication identifiers keep precedence over other same-title works.
+    if (q.kind === "paper" && v.type === "pdf" && variants.some((t) => t.key === key && key.length >= 12))
+      score += 24;
     if (
       repoQuery &&
       v.title.includes("/") &&

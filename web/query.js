@@ -1,5 +1,6 @@
 // Shared by the browser and the Worker. Query expansion only uses reviewed
 // equivalents in the same category. Related works belong in discovery instead.
+export const repo = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
 export const compact = (s) =>
   s
     .normalize("NFKC")
@@ -81,7 +82,7 @@ const names = {
     ["爱丽丝梦游仙境", "Alice's Adventures in Wonderland"],
   ],
   software: [
-    ["visual-studio-code", "VS Code", "Visual Studio Code"],
+    ["visual-studio-code", "VS Code", "Visual Studio Code", "microsoft/vscode"],
     ["obsproject/obs-studio", "OBS Studio", "obs"],
     ["firefox", "火狐浏览器"],
     ["docker-desktop", "Docker Desktop"],
@@ -93,18 +94,42 @@ const names = {
   paper: [
     ["Attention Is All You Need", "arXiv:1706.03762"],
     ["Deep Residual Learning for Image Recognition", "ResNet", "arXiv:1512.03385"],
+    ["Denoising Diffusion Probabilistic Models", "DDPM", "arXiv:2006.11239"],
+    ["Generative Adversarial Nets", "Generative Adversarial Networks", "GAN", "arXiv:1406.2661"],
+    ["Adam: A Method for Stochastic Optimization", "arXiv:1412.6980"],
+    ["Language Models are Few-Shot Learners", "GPT-3", "arXiv:2005.14165"],
+    [
+      "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+      "BERT",
+      "arXiv:1810.04805",
+    ],
+    ["An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale", "ViT", "arXiv:2010.11929"],
+    ["Auto-Encoding Variational Bayes", "VAE", "arXiv:1312.6114"],
+    ["Playing Atari with Deep Reinforcement Learning", "arXiv:1312.5602"],
+    ["Deep Learning", "10.1038/nature14539"],
+    ["Scaling Laws for Neural Language Models", "arXiv:2001.08361"],
+    [
+      "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models",
+      "Chain-of-Thought Prompting",
+      "arXiv:2201.11903",
+    ],
     [
       "LoRA: Low-Rank Adaptation of Large Language Models",
       "Low-Rank Adaptation of Large Language Models",
       "LoRA",
+      "arXiv:2106.09685",
     ],
-    ["Denoising Diffusion Probabilistic Models", "DDPM", "arXiv:2006.11239"],
+    ["Learning Transferable Visual Models From Natural Language Supervision", "CLIP", "arXiv:2103.00020"],
+    ["The Illustrated Transformer"],
+    ["Segment Anything", "arXiv:2304.02643"],
+    ["Neural Ordinary Differential Equations", "Neural ODE", "arXiv:1806.07366"],
   ],
   model: [
     ["Qwen", "通义千问", "千问"],
     ["DeepSeek", "深度求索"],
   ],
 };
+export const paperTitles = names.paper.map(([title]) => title);
 const equivalents = new Map();
 for (const [kind, groups] of Object.entries(names)) {
   for (const group of groups) for (const name of group) equivalents.set(kind + ":" + compact(name), group);

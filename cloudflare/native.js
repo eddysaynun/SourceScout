@@ -116,7 +116,7 @@ function summarize(q, items, sources, start, cached) {
     verified_groups: new Set(items.filter(checked).map((v) => norm(v.title))).size,
   };
 }
-const cacheKey = (q) => JSON.stringify([6, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
+const cacheKey = (q) => JSON.stringify([7, q.kind, q.q, q.aliases, [...q.channels].sort(), q.verify]);
 export async function search(env, ctx, q, status, emit = () => {}, selection) {
   const start = Date.now(),
     db = env.DB,

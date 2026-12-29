@@ -514,3 +514,100 @@ test("film discovery labels strip feed decorations but retain meaningful titles"
   assert.equal(titleFor("film", "片名 [导演剪辑版]"), "片名 [导演剪辑版]");
   assert.equal(titleFor("book", "📕 Reading"), "📕 Reading");
 });
+
+test("every editorial paper has an original reference without a live metadata request", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected live request"));
+  const { picks } = await import("../web/picks.js");
+  const urls = new Set();
+  for (const title of picks.paper) {
+    const jobs = official(query("paper", title));
+    const source = jobs.arxiv || jobs.nature || jobs.alammar;
+    const [original] = await source();
+    assert.ok(original?.author, title);
+    assert.match(original.url, /^https:\/\/(arxiv\.org\/pdf\/|doi\.org\/10\.|jalammar\.github\.io\/)/);
+    if (jobs.arxiv) {
+      const [copy] = await official(query("paper", original.url.split("/").at(-1))).arxiv();
+      assert.equal(copy.id_match, true);
+      assert.equal(copy.url, original.url);
+      assert.equal(copy.author, original.author);
+      assert.match(copy.year, /^20\d\d$/);
+    }
+    urls.add(original.url);
+  }
+  assert.equal(urls.size, picks.paper.length);
+});
+
+test("paper results retain authors and years and coalesce case variants of the same DOI", async (t) => {
+  const title = "History of Technology";
+  const doi = "10.1123/History-1";
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    const u = new URL(raw);
+    if (u.hostname === "api.crossref.org")
+      return Response.json({
+        message: {
+          items: [
+            {
+              title: [title],
+              DOI: doi,
+              author: [{ given: "A.", family: "Smith" }],
+              published: { "date-parts": [[2019, 4]] },
+            },
+            {
+              title: [title],
+              DOI: "10.1123/History-2",
+              author: [{ name: "Collective" }],
+              published: { "date-parts": [[2024]] },
+            },
+            { title: ["Other title"], DOI: "10.1123/History-3" },
+          ],
+        },
+      });
+    return Response.json({
+      results: [
+        {
+          title,
+          doi: "https://doi.org/" + doi.toLowerCase(),
+          publication_year: 2019,
+          authorships: [{ author: { display_name: "A. Smith" } }],
+        },
+      ],
+    });
+  });
+  const jobs = official(query("paper", title));
+  const cross = await jobs.crossref(),
+    alex = await jobs.openalex();
+  assert.deepEqual(
+    cross.map((v) => [v.author, v.year]),
+    [
+      ["A. Smith", "2019"],
+      ["Collective", "2024"],
+    ],
+  );
+  assert.deepEqual(alex[0], cross[0]);
+  assert.notEqual(cross[0].url, cross[1].url);
+});
+
+test("Zenodo verifies the exact record and deposited DOI, not another version", async (t) => {
+  let doi = "10.5281/zenodo.321";
+  let id = 321;
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    assert.equal(raw, "https://zenodo.org/api/records/321");
+    return Response.json({
+      id,
+      doi,
+      metadata: { title: "Open Data", creators: [{ name: "Author" }], publication_date: "2025-02-02" },
+    });
+  });
+  const { zenodo } = official(query("paper", doi));
+  const [record] = await zenodo();
+  assert.equal(record.url, "https://doi.org/" + doi);
+  assert.equal(record.author, "Author");
+  assert.equal(record.year, "2025");
+  assert.equal(record.id_match, true);
+  id = 322;
+  assert.deepEqual(await zenodo(), []);
+  id = 321;
+  doi = "10.5281/zenodo.322";
+  assert.deepEqual(await zenodo(), []);
+  assert.equal(official(query("paper", "10.5281/zenodo.321/other")).zenodo, undefined);
+});

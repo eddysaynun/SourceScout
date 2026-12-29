@@ -2,6 +2,27 @@ import { download, item } from "./common.js";
 import { matchesTitle } from "./relevance.js";
 import { identifier, synonyms } from "../web/query.js";
 
+// First author and initial submission year, from https://arxiv.org/abs/{id}.
+// The year is the YY part of these post-2007 IDs, not a journal issue date.
+const authors = {
+  1706.03762: "Ashish Vaswani",
+  1512.03385: "Kaiming He",
+  2006.11239: "Jonathan Ho",
+  1406.2661: "Ian J. Goodfellow",
+  "1412.6980": "Diederik P. Kingma",
+  2005.14165: "Tom B. Brown",
+  1810.04805: "Jacob Devlin",
+  2010.11929: "Alexey Dosovitskiy",
+  1312.6114: "Diederik P Kingma",
+  1312.5602: "Volodymyr Mnih",
+  2001.08361: "Jared Kaplan",
+  2201.11903: "Jason Wei",
+  2106.09685: "Edward J. Hu",
+  "2103.00020": "Alec Radford",
+  2304.02643: "Alexander Kirillov",
+  1806.07366: "Ricky T. Q. Chen",
+};
+
 // The shared lease limits this application's legacy API calls across all
 // edge locations. A busy feed is skipped, never retried on another host.
 export async function preprints(db, q) {
@@ -9,10 +30,16 @@ export async function preprints(db, q) {
   const requested = identifier(q.q);
   const id = requested?.type === "arxiv" ? requested.q : alias.find((n) => n.startsWith("arXiv:"))?.slice(6);
   const known = id && synonyms("paper", "arxiv:" + id.split("v")[0])[0];
-  if (known && !id.includes("v"))
+  if (known && authors[id])
     return [
       {
-        ...item(known, "https://arxiv.org/pdf/" + id, "pdf"),
+        ...item(
+          id === "1406.2661" ? "Generative Adversarial Networks" : known,
+          "https://arxiv.org/pdf/" + id,
+          "pdf",
+        ),
+        author: authors[id],
+        year: "20" + id.slice(0, 2),
         ...(requested && { id_match: true }),
       },
     ];

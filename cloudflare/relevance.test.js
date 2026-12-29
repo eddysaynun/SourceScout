@@ -228,3 +228,59 @@ test("short names, numbers, complete titles and related clips are distinct", () 
     "org/example-large-v1",
   );
 });
+
+test("short software tokens cannot match an unrelated name or owner", () => {
+  for (const [text, good, bad] of [
+    ["gh", ["cli/gh", "gh 2.80", "gh@beta"], ["Ghostty", "light", "Night Shift", "loghost"]],
+    ["git", ["git/git", "Git LFS", "Git-2.4.dmg"], ["digital", "gitbook", "digit"]],
+    [
+      "OBS",
+      ["OBS 33", "obs@beta OBS", "OBSStudio", "obsproject/obs-studio"],
+      ["Obsidian", "jobs", "lobster"],
+    ],
+    [
+      "obsproject/obs-studio",
+      ["OBSProject/OBS-Studio", "obs OBS", "obs-studio"],
+      ["clone/obs-studio", "obsidian"],
+    ],
+    ["VS Code", ["microsoft/vscode", "Visual Studio Code"], ["Microsoft Visual Studio"]],
+  ]) {
+    const q = query("software", text);
+    for (const title of good) assert.ok(matchesTitle(q, title), text + " → " + title);
+    for (const title of bad) assert.ok(!matchesTitle(q, title), text + " ⇏ " + title);
+  }
+  const rows = ["Obsidian", "obs Studio", "OBS 33", "obsidian@beta"].map((v, i) => entry(v, i));
+  const q = query("software", "obsproject/obs-studio", { aliases: ["obs"] });
+  assert.deepEqual(
+    catalogItems(q, [{ content: rows.map(line).join("\n") }], 8).map((v) => v.title),
+    ["obs Studio", "OBS 33"],
+  );
+});
+
+test("exact author queries prefer their books to eponymous biographies", () => {
+  for (const text of ["Jane Austen", "简·奥斯汀", "Austen Jane"]) {
+    const rankedBooks = ranked(query("book", text), [
+      { ...entry("Jane Austen", 1), author: "Another Author" },
+      { ...entry("Persuasion", 2), author: "Jane Austen" },
+    ]);
+    assert.equal(rankedBooks[0].title, "Persuasion");
+    assert.equal(rankedBooks[0].matched_by, "author");
+  }
+});
+
+test("exact paper IDs never fan out into unrelated editions with the same title", () => {
+  assert.deepEqual(
+    plan(query("paper", "1706.03762v7")).map((v) => v.text),
+    ["1706.03762v7"],
+  );
+  assert.deepEqual(
+    plan(query("paper", "10.1038/nature14539")).map((v) => v.text),
+    ["10.1038/nature14539"],
+  );
+  const q = query("paper", "LoRA");
+  const list = ranked(q, [
+    entry("Lora", 1, "crossref", "metadata", "catalog"),
+    entry("LoRA: Low-Rank Adaptation of Large Language Models", 2, "arxiv", "metadata", "pdf"),
+  ]);
+  assert.equal(list[0].type, "pdf");
+});

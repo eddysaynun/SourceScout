@@ -1,7 +1,7 @@
 import { packages } from "./packages.js";
 import { books } from "./books.js";
 import { media, archiveBooks } from "./media.js";
-import { preprints } from "./arxiv.js";
+import { research } from "./research.js";
 import { compatible, matchesTitle } from "./relevance.js";
 import { identifier, modelName, synonyms } from "../web/query.js";
 import { item, readJSON, download, norm, catalog, repo, modelScope } from "./common.js";
@@ -143,55 +143,6 @@ function modelProviders(q) {
         .map((id) => item(id, "https://ollama.com/library/" + id, "model"));
     };
   return jobs;
-}
-
-function paper(q, title, doi) {
-  if (!title || !matchesTitle(q, title) || !/^10\.\d+\/.+/.test(doi)) return [];
-  const id = doi.match(/^10\.48550\/arxiv\.(\d{4}\.\d{4,5})$/i)?.[1];
-  return [id ? item(title, "https://arxiv.org/pdf/" + id, "pdf") : item(title, "https://doi.org/" + doi)];
-}
-
-// DataCite registers research data and software as well as publications.
-// Avoid adding latency to successful Crossref lookups. Query another registry
-// only when the first has no record for this exact DOI.
-async function byDOI(value) {
-  const doi = value.toLowerCase();
-  const resolve = (title, source, year) => [
-    {
-      ...item(title, "https://doi.org/" + value),
-      sources: [source],
-      id_match: true,
-      ...(Number.isInteger(year) && year > 0 && year < 3000 ? { year: String(year) } : {}),
-    },
-  ];
-  const registries = {
-    crossref: async () => {
-      const { message } = await readJSON("https://api.crossref.org/works/" + enc(value), {
-        signal: AbortSignal.timeout(4000),
-      });
-      const title = message?.title?.[0];
-      if (typeof title !== "string" || !title || message.DOI?.toLowerCase() !== doi) return [];
-      return resolve(title, "crossref", message.published?.["date-parts"]?.[0]?.[0]);
-    },
-    datacite: async () => {
-      const { data } = await readJSON(
-        "https://api.datacite.org/dois/" + value.split("/").map(enc).join("/"),
-        { signal: AbortSignal.timeout(3000) },
-      );
-      const title = data?.attributes?.titles?.[0]?.title;
-      if (typeof title !== "string" || !title || data.id?.toLowerCase() !== doi) return [];
-      return resolve(title, "datacite", data.attributes.publicationYear);
-    },
-  };
-  const [primary, secondary] = /^10\.5281\/zenodo\./.test(doi)
-    ? [registries.datacite, registries.crossref]
-    : [registries.crossref, registries.datacite];
-  try {
-    return await primary();
-  } catch (error) {
-    if (error.message !== "HTTP 404") throw error;
-    return secondary();
-  }
 }
 
 export function official(q, env = {}) {
@@ -356,19 +307,7 @@ export function official(q, env = {}) {
             : [],
       };
     case "paper":
-      if (id?.type === "arxiv") return { arxiv: () => preprints(env.DB, q) };
-      if (id?.type === "doi") return { doi: () => byDOI(id.q) };
-      return {
-        arxiv: () => preprints(env.DB, q),
-        crossref: async () =>
-          (
-            await readJSON("https://api.crossref.org/works?query.title=" + query + "&rows=5&select=title,DOI")
-          ).message.items.flatMap((v) => paper(q, v.title?.[0], v.DOI)),
-        openalex: async () =>
-          (
-            await readJSON("https://api.openalex.org/works?search=" + query + "&per_page=5&select=title,doi")
-          ).results.flatMap((v) => paper(q, v.title, v.doi?.replace("https://doi.org/", ""))),
-      };
+      return research(q, env.DB);
     default:
       return {};
   }

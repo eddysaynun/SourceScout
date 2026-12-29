@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "npm run build && node --test cloudflare/*.test.js",
-    "build": "python3 scripts/cloud_index.py && esbuild scripts/auth-client.js --bundle --minify --format=esm --outfile=web/generated/auth.js",
+    "build": "python3 scripts/cloud_index.py && esbuild scripts/auth-client.js --bundle --minify --format=esm --outfile=web/generated/auth.js && node scripts/build_ui.js",
     "dev": "wrangler dev --local --host 127.0.0.1 --compatibility-date 2026-07-28",
     "deploy": "wrangler deploy"
   },
