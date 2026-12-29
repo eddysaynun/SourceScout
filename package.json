@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "npm run build && node --test cloudflare/worker.test.js",
+    "test": "npm run build && node --test cloudflare/*.test.js",
     "build": "python3 scripts/cloud_index.py",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"

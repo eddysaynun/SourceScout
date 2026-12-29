@@ -32,7 +32,9 @@ export function share(raw) {
       return;
     u.protocol = "https:";
     const key = type === "115" ? "password" : "pwd",
-      code = u.searchParams.get(key);
+      code =
+        u.searchParams.get(key) ||
+        (type === "123" ? decodeURI(u.search.slice(1)).match(/^提取码[:：]([a-zA-Z0-9]{4})$/u)?.[1] : "");
     if (type !== "mobile") {
       u.search = "";
       u.hash = "";
