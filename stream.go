@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net/http"
 	"sort"
-	"strings"
 )
 
 //go:embed web
@@ -61,43 +60,71 @@ func (e *Engine) stream(ctx context.Context, w http.ResponseWriter, q Query, pro
 	send("done", r)
 }
 
-// The request goroutine alone writes to the stream and mutates the result.
+// Round-robin over drives so a large batch from one site cannot consume
+// the entire verification budget. ID is the index in the deduplicated slice.
+func driveJobs(items []Item) []driveJob {
+	var types []string
+	queues := map[string][]driveJob{}
+	for i, v := range items {
+		if !browserDrive(v.Type) || v.State != "unchecked" {
+			continue
+		}
+		target := checkURL(v.Type, v.URL)
+		if target == "" {
+			items[i].Check = Check{State: "unknown", Reason: "unsupported share URL"}
+			continue
+		}
+		if queues[v.Type] == nil {
+			types = append(types, v.Type)
+		}
+		queues[v.Type] = append(queues[v.Type], driveJob{i, v.Type, target})
+	}
+	var jobs []driveJob
+	for round := 0; round < 16; round++ {
+		for _, typ := range types {
+			if round < len(queues[typ]) && len(jobs) < 32 {
+				jobs = append(jobs, queues[typ][round])
+			}
+		}
+	}
+	return jobs
+}
+
 // Probe workers operate on copies, so a slow client cannot race a detector.
 func (e *Engine) verify(ctx context.Context, q Query, items []Item, emit emitEvent) {
-	var ids []string
-	indices := map[string]int{}
+	jobs := driveJobs(items)
+	pending := map[int]bool{}
+	for _, job := range jobs {
+		pending[job.ID] = true
+	}
 	type update struct {
 		index int
 		check Check
 	}
 	completed := make(chan update, len(items))
-	count := 0
+	count := len(jobs)
 	for i, v := range items {
-		if v.Type == "quark" {
-			if len(ids) == 16 {
-				items[i].Reason = "limit"
+		if browserDrive(v.Type) {
+			if !pending[i] {
+				if v.State == "unchecked" {
+					items[i].Reason = "limit"
+				}
 				emit("checked", items[i])
-				continue
 			}
-			id := strings.TrimPrefix(v.URL, quark)
-			ids = append(ids, id)
-			indices[id] = i
 		} else if v.State == "unchecked" {
+			count++
 			go func() { e.probe(ctx, &v); completed <- update{i, v.Check} }()
-		} else {
-			continue
 		}
-		count++
 	}
-	if len(ids) > 0 {
+	if len(jobs) > 0 {
 		go func() {
-			err := e.list(ctx, ids, func(id string, c Check) {
-				if i, ok := indices[id]; ok {
+			err := e.list(ctx, jobs, func(i int, c Check) {
+				if pending[i] {
 					completed <- update{i, classify(q, c)}
-					delete(indices, id)
+					delete(pending, i)
 				}
 			})
-			for _, i := range indices {
+			for i := range pending {
 				reason := "browser unavailable"
 				if err != nil {
 					reason = err.Error()

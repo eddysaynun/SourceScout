@@ -99,6 +99,8 @@ const status = {
   metadata: ["仅元数据", ""],
   unknown: ["无法确认", "warn"],
   listed: ["目录可读", "warn"],
+  share_open: ["分享可读", "warn"],
+  blocked: ["已屏蔽", "fail"],
   locked: ["访问受限", "warn"],
   expired: ["已失效", "fail"],
   missing: ["已失效", "fail"],
@@ -119,7 +121,17 @@ const detailText = {
 };
 const reasons = {
   "partial directory": "只检查了部分目录。",
-  limit: "本次最多检测 16 个分享。",
+  limit: "每次最多检测 32 个分享，单个平台最多 16 个。",
+  "share blocked": "网盘明确提示该分享内容无法访问。",
+  "share cancelled or invalid": "网盘提示分享已取消、过期或链接无效。",
+  "directory visible": "可以查看分享目录，尚未核对到目标文件。",
+  "incorrect code": "网盘提示链接自带的提取码或访问码错误。",
+  "code required": "需要提取码或访问码，未能读取目录。",
+  "login or challenge": "网盘要求登录或完成安全验证。",
+  "unsupported share URL": "暂不支持检测这种分享地址。",
+  "share HTTP error": "分享页请求失败，未判定为失效。",
+  "unrecognized share page": "未能识别分享页，未判定为失效。",
+  TimeoutError: "网盘响应超时，请稍后重试。",
   "unexpected content": "响应内容与预期格式不符。",
   "host not on probe allowlist": "此主机不在检测范围内。",
 };
@@ -297,7 +309,7 @@ function sizeBytes(s) {
   return m ? Number(m[1]) * 1024 ** " KMGT".indexOf(m[2].toUpperCase()) : 0;
 }
 function dimensions(v) {
-  const files = (v.files || []).filter((f) => !f.size?.endsWith("项"));
+  const files = (v.files || []).filter((f) => f.size !== "文件夹" && !f.size?.endsWith("项"));
   const matches = files.filter((f) => extensions[kind].includes(ext(f.name)));
   const main = matches.length ? matches : files;
   const formats = [...new Set(main.map((f) => ext(f.name)).filter(Boolean))];
@@ -333,9 +345,7 @@ function source(v) {
 }
 function statusGroup(state) {
   if (state === "expired" || state === "missing") return "expired";
-  if (state === "listed") return "listed";
-  const tone = status[state]?.[1];
-  return tone === "pass" || tone === "warn" ? tone : state;
+  return status[state]?.[1] === "pass" ? "pass" : state;
 }
 function row(v, article, { size, formats }, [label, tone]) {
   const format = formats[0] === "未知格式" ? "—" : formats.join(" / ");
@@ -448,7 +458,7 @@ function render() {
     state = $("statusFilter").value;
   let visible = 0,
     pending = 0,
-    expired = 0;
+    unavailable = 0;
   for (const v of rows.values()) {
     if (current && started.verify && v.state === "unchecked" && !v.reason) {
       pending++;
@@ -457,15 +467,15 @@ function render() {
     const d = dimensions(v),
       origin = source(v),
       group = statusGroup(v.state);
-    const isExpired = group === "expired";
-    if (isExpired) expired++;
+    const hiddenByDefault = group === "expired" || group === "blocked";
+    if (hiddenByDefault) unavailable++;
     sources.add(origin);
     for (const f of d.formats) formats.add(f);
     if (
       (src && src !== origin) ||
       (format && !d.formats.includes(format)) ||
       (range && range !== d.range) ||
-      (state ? state !== "all" && state !== group : isExpired)
+      (state ? state !== "all" && state !== group : hiddenByDefault)
     )
       continue;
     const article = previous.get(v.url) || el("article");
@@ -491,7 +501,9 @@ function render() {
     const phase = waiting ? "搜索中…" : pending ? "正在检测…" : "正在整理…";
     $("progress").textContent = pending ? pending + " 条待检测 · " + phase : phase;
   }
-  $("statusFilter").options[0].textContent = expired ? "隐藏失效 (" + expired + ")" : "隐藏失效";
+  $("statusFilter").options[0].textContent = unavailable
+    ? "隐藏不可用 (" + unavailable + ")"
+    : "隐藏不可用";
   $("clearFilters").hidden = !filtered;
   $("count").textContent = filtered ? visible + " / " + finished : visible;
   $("table").hidden = !visible;
@@ -502,8 +514,8 @@ function render() {
       : "正在查找匹配的资源…"
     : message
       ? ""
-      : !filtered && expired && expired === finished
-        ? "已检测的链接均已失效，可在状态筛选中查看。"
+      : !filtered && unavailable && unavailable === finished
+        ? "已检测的链接均已失效或被屏蔽，可在状态筛选中查看。"
         : filtered
           ? "没有符合筛选条件的结果。"
           : "没有匹配的资源，试试其他关键词或类别。";
@@ -553,7 +565,7 @@ function receive(type, data) {
     rows = new Map(data.items.map((v) => [v.url, v]));
     current = null;
     const summary = [];
-    const listed = data.items.filter((v) => v.state === "listed").length;
+    const listed = data.items.filter((v) => v.state === "listed" || v.state === "share_open").length;
     if (started.verify && data.verified_groups) summary.push(data.verified_groups + " 组通过检测");
     if (listed) summary.push(listed + " 个目录可读");
     if (!summary.length) summary.push("搜索完成");

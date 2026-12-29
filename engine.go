@@ -315,7 +315,7 @@ func fingerprint(kind string, v Item) string {
 
 func rank(r *Result) {
 	groups := map[string]int{}
-	scores := map[string]int{"file_match": 9, "bytes": 9, "readable": 9, "manifest": 8, "listed": 5, "metadata": 4, "unchecked": 3, "link": 3, "unknown": 2, "locked": 1}
+	scores := map[string]int{"file_match": 9, "bytes": 9, "readable": 9, "manifest": 8, "listed": 5, "share_open": 5, "metadata": 4, "unchecked": 3, "link": 3, "unknown": 2, "locked": 1}
 	for i := range r.Items {
 		v := &r.Items[i]
 		v.score = scores[v.State]

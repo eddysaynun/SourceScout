@@ -75,3 +75,35 @@ func panLink(typ, raw, password string) string {
 	}
 	return u.String()
 }
+
+// Browser checks only visit known public share routes. Do not forward arbitrary
+// parameters (including redirects) from the index to a browser.
+var sharePath = regexp.MustCompile(`^/s/[A-Za-z0-9_-]{3,128}/?$`)
+
+func browserDrive(typ string) bool {
+	switch typ {
+	case "quark", "baidu", "aliyun", "xunlei", "115", "uc":
+		return true
+	}
+	return false
+}
+
+func checkURL(typ, raw string) string {
+	if !browserDrive(typ) {
+		return ""
+	}
+	u, err := url.Parse(panLink(typ, raw, ""))
+	if err != nil || u.Host == "" || !sharePath.MatchString(u.Path) {
+		return ""
+	}
+	key := "pwd"
+	if typ == "115" {
+		key = "password"
+	}
+	params := u.Query()
+	u.RawQuery, u.Fragment, u.RawPath = "", "", ""
+	if code := params.Get(key); typ != "quark" && passcode.MatchString(code) {
+		u.RawQuery = key + "=" + code
+	}
+	return u.String()
+}

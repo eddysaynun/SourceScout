@@ -35,8 +35,9 @@ func classify(q Query, c Check) Check {
 	hasFile := false
 	nested := false
 	for _, f := range c.Files {
-		if strings.HasSuffix(f.Size, "项") {
+		if strings.HasSuffix(f.Size, "项") || f.Size == "文件夹" {
 			nested = true
+			continue
 		}
 		if validExt(q.Kind, f.Name) {
 			hasFile = true
@@ -49,8 +50,11 @@ func classify(q Query, c Check) Check {
 	switch {
 	case hasFile && matches:
 		c.State = "file_match"
+		c.Reason = ""
 	case hasFile:
 		c.Reason = "file type present, identity uncertain"
+	case nested && c.Reason == "directory visible":
+		c.State = "share_open"
 	case nested || len(c.Files) >= 80 || len(c.Files) == 0:
 		c.State = "unknown"
 		c.Reason = "partial directory"
@@ -60,15 +64,22 @@ func classify(q Query, c Check) Check {
 	}
 	return c
 }
-func (e *Engine) list(ctx context.Context, ids []string, accept func(string, Check)) error {
+
+type driveJob struct {
+	ID   int    `json:"id"`
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+func (e *Engine) list(ctx context.Context, jobs []driveJob, accept func(int, Check)) error {
 	select {
 	case e.browser <- struct{}{}:
 		defer func() { <-e.browser }()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	cmd := exec.CommandContext(ctx, e.python, "scripts/quark.py")
-	b, _ := json.Marshal(ids)
+	cmd := exec.CommandContext(ctx, e.python, "scripts/drives.py")
+	b, _ := json.Marshal(jobs)
 	cmd.Stdin = bytes.NewReader(b)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -80,7 +91,7 @@ func (e *Engine) list(ctx context.Context, ids []string, accept func(string, Che
 	dec := json.NewDecoder(pipe)
 	for {
 		var row struct {
-			ID    string
+			ID    int
 			Check Check
 		}
 		err = dec.Decode(&row)

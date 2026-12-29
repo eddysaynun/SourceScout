@@ -119,7 +119,7 @@ func (e *Engine) pansou(src string) fetcher {
 						continue
 					}
 					state := "link"
-					if typ == "quark" {
+					if browserDrive(typ) {
 						state = "unchecked"
 					}
 					it := item(v.Note, link, typ, state)

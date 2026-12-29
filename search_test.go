@@ -64,13 +64,13 @@ func TestMultiChannelSearch(t *testing.T) {
 	}))
 	defer srv.Close()
 	e := Engine{client: srv.Client(), pan: srv.URL}
-	q := Query{Kind: "film", Q: "test", Verify: true, Channels: []string{"baidu", "115"}}
+	q := Query{Kind: "film", Q: "test", Verify: false, Channels: []string{"baidu", "115"}}
 	r := e.search(context.Background(), q, e.providers(q))
 	if r.Raw != 4 || r.Unique != 2 || r.Verified != 0 {
 		t.Fatal(r)
 	}
 	for _, v := range r.Items {
-		if v.State != "link" || len(v.Sources) != 2 || (v.URL != "https://pan.baidu.com/s/abc?pwd=ABCD" && v.URL != "https://115cdn.com/s/abc?password=test") {
+		if v.State != "unchecked" || len(v.Sources) != 2 || (v.URL != "https://pan.baidu.com/s/abc?pwd=ABCD" && v.URL != "https://115cdn.com/s/abc?password=test") {
 			t.Fatal(v)
 		}
 	}
@@ -135,5 +135,74 @@ func TestModelFamily(t *testing.T) {
 				t.Fatal(v)
 			}
 		}
+	}
+}
+
+func TestBrowserChecks(t *testing.T) {
+	for _, tc := range []struct{ typ, link, want string }{
+		{"baidu", "https://pan.baidu.com/s/abcdef?pwd=1234&redirect=https://example.org#ref", "https://pan.baidu.com/s/abcdef?pwd=1234"},
+		{"115", "https://115cdn.com/s/someid?password=abcd", "https://115cdn.com/s/someid?password=abcd"},
+		{"baidu", "https://pan.baidu.com@localhost/s/someid", ""},
+		{"115", "https://115.com/s/../../account", ""},
+		{"aliyun", "https://www.alipan.com/s/abc%2Fdef", ""},
+		{"uc", "https://drive.uc.cn/home", ""},
+		{"xunlei", "https://pan.xunlei.com.evil.example/s/abcdef", ""},
+		{"pikpak", "https://mypikpak.com/s/abcdef", ""},
+	} {
+		if got := checkURL(tc.typ, tc.link); got != tc.want {
+			t.Errorf("%s: %q", tc.typ, got)
+		}
+	}
+	items := []Item{}
+	for _, typ := range []string{"baidu", "uc", "115", "aliyun", "xunlei", "quark"} {
+		prefix := quark
+		if typ != "quark" {
+			prefix = "https://" + shareHosts[typ][0] + "/s/"
+		}
+		for i := 0; i < 20; i++ {
+			items = append(items, item("title", fmt.Sprintf("%s%06d", prefix, i), typ, "unchecked"))
+		}
+	}
+	jobs := driveJobs(items)
+	if len(jobs) != 32 {
+		t.Fatal(len(jobs))
+	}
+	byDrive := map[string]int{}
+	for _, j := range jobs {
+		byDrive[j.Type]++
+		if j.URL != items[j.ID].URL || j.Type != items[j.ID].Type {
+			t.Fatal(j)
+		}
+	}
+	if len(byDrive) != 6 || len(driveJobs(items[:20])) != 16 {
+		t.Fatal(byDrive)
+	}
+	for _, n := range byDrive {
+		if n < 5 || n > 6 {
+			t.Fatal(byDrive)
+		}
+	}
+}
+
+func TestDriveEvidence(t *testing.T) {
+	q := Query{Q: "Example", Kind: "film"}
+	for _, tc := range []struct{ folder, name, size, want string }{
+		{"", "Example.mp4", "文件夹", "share_open"},
+		{"Example", "episode.mkv", "1.3 GB", "file_match"},
+		{"", "episode.mkv", "1.3 GB", "listed"},
+		{"Example", "notes.txt", "10 KB", "wrong_type"},
+	} {
+		c := classify(q, Check{State: "listed", Reason: "directory visible", Folder: tc.folder, Files: []File{{Name: tc.name, Size: tc.size}}})
+		if c.State != tc.want {
+			t.Error(tc, c)
+		}
+	}
+	r := Result{Query: q}
+	for _, s := range []string{"blocked", "locked", "expired", "unknown", "share_open", "listed", "file_match"} {
+		r.Items = append(r.Items, item("title", "https://example.org/"+s, "baidu", s))
+	}
+	rank(&r)
+	if r.Verified != 1 || r.Items[0].State != "file_match" {
+		t.Fatal(r)
 	}
 }

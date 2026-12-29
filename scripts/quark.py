@@ -1,10 +1,5 @@
-"""Read public Quark listings only. Input/output are JSON; no account state or downloads."""
-import asyncio
-import json
-import os
+"""Read public Quark listings only. Uses no account state or downloads."""
 import re
-import sys
-from playwright.async_api import async_playwright, Error
 
 ROWS = "tr[data-row-key] .filename-text"
 WAIT = r"""() => document.querySelector('tr[data-row-key] .filename-text') ||
@@ -59,31 +54,3 @@ async def inspect(browser, sid):
         return dict(state="listed",folder=folder,files=rows[:80])
     finally:
         await page.close()
-
-async def main(ids):
-    assert len(ids)<=16 and all(re.fullmatch('[A-Za-z0-9_-]{6,64}',s) for s in ids)
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch(channel=os.getenv('CHROME_CHANNEL','chrome') or None)
-        limiter=asyncio.Semaphore(3)
-        async def probe(sid):
-            for n in range(2):
-                try:
-                    async with limiter:
-                        result=await inspect(browser,sid)
-                    return result
-                except Error as exc:
-                    if n:
-                        return dict(state="unknown", reason=type(exc).__name__)
-                    await asyncio.sleep(1)
-        async def publish(sid):
-            result = await probe(sid)
-            print(json.dumps({"id": sid, "check": result}, ensure_ascii=False), flush=True)
-
-        try:
-            await asyncio.gather(*(publish(sid) for sid in ids))
-        finally:
-            await browser.close()
-
-if __name__=="__main__":
-    asyncio.run(main(json.load(sys.stdin)))
-
