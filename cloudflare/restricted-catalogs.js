@@ -2,6 +2,7 @@
 // share checks, automatic redirects or writes to the public search database.
 import { download, norm } from "./common.js";
 import { parseFeed } from "./feeds.js";
+import { visualTerms, visualWordMatch } from "./catalog-terms.js";
 
 export const read = (url, ms = 5500) =>
   download(url, { cache: "no-store", signal: AbortSignal.timeout(ms) }, 3_000_000);
@@ -20,9 +21,13 @@ export function plain(s) {
 
 // Providers can insert unrelated recommendations into their normal response,
 // even on empty searches. Require a title, creator or code match locally.
-function matches(query, ...fields) {
+export function matches(query, ...fields) {
   const target = fields.map(norm).join(" ");
   return target.includes(norm(query)) || query.split(/\s+/).every((word) => target.includes(norm(word)));
+}
+
+export function matchesVisual(query, ...fields) {
+  return matches(query, ...fields) && visualWordMatch(query, ...fields);
 }
 
 async function clips(origin, url, q) {
@@ -61,35 +66,6 @@ async function doujin(origin, url, q) {
 }
 
 const commons = "https://commons.wikimedia.org";
-// Use an English catalog term only for these complete, reviewed topic names.
-// Do not translate a person's name, a work title or the user's site shortcuts.
-const topics = new Map([
-  ["插画", "illustration"],
-  ["插畫", "illustration"],
-  ["素描", "drawing"],
-  ["绘画", "painting"],
-  ["油画", "oil painting"],
-  ["海报", "poster"],
-  ["艺术", "art"],
-  ["艺术照", "art photography"],
-  ["摄影", "photography"],
-  ["写真", "photography"],
-  ["肖像", "portrait"],
-  ["人像", "portrait"],
-  ["复古", "vintage"],
-  ["復古", "vintage"],
-  ["黑白", "black and white"],
-  ["街拍", "street"],
-  ["户外", "outdoor"],
-  ["海滩", "beach"],
-  ["沙滩", "beach"],
-  ["夏日", "summer"],
-  ["夏天", "summer"],
-  ["泳装", "swimsuit"],
-  ["和服", "kimono"],
-  ["艺术摄影", "art photography"],
-]);
-
 async function images(search, q) {
   const params = new URLSearchParams({
     action: "query",
@@ -105,7 +81,7 @@ async function images(search, q) {
   for (const file of data.query.search) {
     if (file?.ns !== 6 || !Number.isSafeInteger(file.pageid) || file.pageid <= 0) continue;
     const name = text(file.title).match(/^File:(.+)\.(?:jpe?g|png|webp|tiff?|gif)$/i);
-    if (!name || !matches(q, name[1])) continue;
+    if (!name || !matchesVisual(q, name[1])) continue;
     rows.push({
       title: name[1].replaceAll("_", " "),
       url: commons + "/wiki/Special:Redirect/page/" + file.pageid,
@@ -128,7 +104,7 @@ async function archiveImages(query, terms) {
       continue;
     const title = text(doc.title);
     const author = text(Array.isArray(doc.creator) ? doc.creator[0] : doc.creator);
-    if (title && terms.some((term) => matches(term, title, author)))
+    if (title && terms.some((term) => matchesVisual(term, title, author)))
       rows.push({
         title,
         author,
@@ -189,8 +165,7 @@ export function addCatalogs(profile, sources, kind, q, code) {
     sources.push([books.name, url, doujin(books.url, url, q)]);
   }
   if (kind === "image" || kind === "photo") {
-    const terms = [q.replace(/[^\p{L}\p{N}]+/gu, " ").trim()];
-    if (topics.has(q)) terms.push(topics.get(q));
+    const terms = visualTerms(q, profile.rules);
     const name = terms.at(-1);
     const { category, topics: subjectsForKind } = profile.subjects[kind];
     const search = 'deepcat:"' + category + '" filetype:bitmap intitle:"' + name + '"';

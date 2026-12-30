@@ -51,7 +51,54 @@ function validUrl(input, template = false) {
   return !url.search && !input.includes("{");
 }
 
-export function catalogProfile(raw) {
+// Source origins and topic vocabularies can be rolled out independently. Do
+// not accept endpoints or query templates from the client.
+function catalogRules(raw) {
+  const rules = JSON.parse(raw);
+  if (typeof rules.version !== "string" || !/^[\w-]{1,24}$/.test(rules.version))
+    throw Error("Invalid edition");
+  if (
+    !Array.isArray(rules.visual) ||
+    !rules.visual.every(
+      (row) =>
+        Array.isArray(row) &&
+        row.length >= 2 &&
+        row.every(label) &&
+        /^[a-zA-Z][a-zA-Z -]{0,48}$/.test(row[0]),
+    )
+  )
+    throw Error("Invalid topic");
+  if (!Array.isArray(rules.focus) || !rules.focus.length || !rules.focus.every(label))
+    throw Error("Invalid scope");
+  if (
+    rules.topics !== undefined &&
+    (!rules.topics ||
+      typeof rules.topics !== "object" ||
+      Array.isArray(rules.topics) ||
+      !Object.entries(rules.topics).every(
+        ([kind, rows]) =>
+          ["video", "doujin"].includes(kind) &&
+          Array.isArray(rows) &&
+          rows.length <= 80 &&
+          rows.every(validAliases),
+      ))
+  )
+    throw Error("Invalid topic translation");
+  if (!rules.providers || typeof rules.providers !== "object" || Array.isArray(rules.providers))
+    throw Error("Invalid catalog sources");
+  for (const [key, source] of Object.entries(rules.providers)) {
+    if (
+      !["cards", "list", "screen"].includes(key) ||
+      !label(source.name) ||
+      !validUrl(source.url) ||
+      new URL(source.url).origin !== source.url
+    )
+      throw Error("Invalid catalog origin");
+  }
+  return rules;
+}
+
+export function catalogProfile(raw, extra) {
   if (!raw) return null;
   try {
     const profile = JSON.parse(raw);
@@ -93,6 +140,7 @@ export function catalogProfile(raw) {
       if (!Array.isArray(list) || !list.every(({ source, url }) => label(source) && validUrl(url, true)))
         return null;
     }
+    if (extra) profile.rules = catalogRules(extra);
     return profile;
   } catch {
     return null;

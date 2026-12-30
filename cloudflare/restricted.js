@@ -1,8 +1,10 @@
-// Only called after the session and access checks. No shared index, heat, cache,
+// Only called after the session and access checks. No public index, heat, cache,
 // verification queue or public-search fallback. Keep upstream payloads private.
 import { identity, norm } from "./common.js";
 import { catalogKinds } from "./catalog-profile.js";
-import { indexedPicks } from "./catalog-index.js";
+import { directoryMatches, indexedPicks, recordKey } from "./catalog-index.js";
+import { dvdCode } from "./catalog-terms.js";
+import { addPartnerSources } from "./catalog-sources.js";
 import { addCatalogs, plain, read, text, year } from "./restricted-catalogs.js";
 import { searchTerm } from "../web/restricted-query.js";
 
@@ -10,12 +12,6 @@ const nz = "https://www.classificationoffice.govt.nz/find-a-rating/?";
 const pegi = "https://pegi.info/search-pegi?";
 const kodansha = "https://kodansha.us";
 const wikidata = "https://www.wikidata.org";
-
-function dvdCode(value) {
-  // Treat a zero-padded content ID as a reference to the same DVD code.
-  const match = value.match(/^([a-z]{2,12})[\s_‐‑–—-]?(\d{2,6})$/i);
-  return match && match[1].toUpperCase() + "-" + String(Number(match[2])).padStart(3, "0");
-}
 
 const creatorLink = (base, name) => new URL("/talents/" + encodeURIComponent(name), base).href;
 async function works(base, q, code, byCreator = false) {
@@ -203,17 +199,27 @@ async function wikiTitles(srsearch, title, rating) {
   return rows;
 }
 
-export async function restrictedSearch(profile, kind, raw, env = {}) {
+export async function restrictedSearch(profile, kind, raw, env = {}, preview) {
   let q = searchTerm(raw);
   if (!q || !catalogKinds.includes(kind)) return;
   const input = norm(q);
   const match = (row) => row.some((term) => norm(term) === input);
   const pick = profile.picks?.[kind]?.find(match);
+  const topic = !pick && profile.rules?.topics?.[kind]?.find(match);
   if (pick) q = pick[2] || pick[1];
+  else if (topic) q = topic[0];
   const { ratings, filters, sources: providers } = profile;
   const sources = [];
+  let sites = [];
   const code = kind === "video" && dvdCode(q);
   const credit = kind === "video" && !pick && !code && profile.creators?.find(match);
+  const directory = directoryMatches(env, profile, kind, q, code)
+    .catch(() => [])
+    .then((items) => {
+      if (!items.length && pick) items = indexedPicks(env, profile, kind, pick);
+      if (items.length && preview) preview({ items, unavailable: [], failed: false, indexed: true, sites });
+      return items;
+    });
   if (kind === "video") {
     const { works: catalog, release } = providers;
     if (credit) q = credit[0];
@@ -233,7 +239,8 @@ export async function restrictedSearch(profile, kind, raw, env = {}) {
       sources.push(["Kodansha", url, books(ratings, q)]);
     }
   }
-  const sites = addCatalogs(profile, sources, kind, q, code);
+  sites = addCatalogs(profile, sources, kind, q, code);
+  addPartnerSources(profile, sources, sites, kind, q, code);
   if (!code && filters[kind]) {
     const { type, filter, rating } = filters[kind];
     const title = q.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -245,7 +252,10 @@ export async function restrictedSearch(profile, kind, raw, env = {}) {
   const found = new Map();
   const unavailable = [];
   const shared = new Map();
-  const results = await Promise.allSettled(sources.map(([, , response]) => response));
+  const [results, records] = await Promise.all([
+    Promise.allSettled(sources.map(([, , response]) => response)),
+    directory,
+  ]);
   // Try a translated credit only after all ordinary sources missed. Avoid an
   // extra person lookup for studios, work titles and exact product codes.
   if (
@@ -253,7 +263,8 @@ export async function restrictedSearch(profile, kind, raw, env = {}) {
     !pick &&
     !code &&
     !credit &&
-    results[0].status === "fulfilled" &&
+    !topic &&
+    !records.length &&
     !results.some((r) => r.status === "fulfilled" && r.value.length)
   ) {
     const name = await creatorName(q).catch(() => null);
@@ -262,6 +273,7 @@ export async function restrictedSearch(profile, kind, raw, env = {}) {
       [results[0]] = await Promise.allSettled([works(providers.works.url, name, null, true)]);
     }
   }
+  const lists = [];
   for (const [index, [source, fallback]] of sources.entries()) {
     const result = results[index];
     if (result.status === "rejected") {
@@ -272,34 +284,51 @@ export async function restrictedSearch(profile, kind, raw, env = {}) {
       unavailable.push({ source, url: fallback, error });
       continue;
     }
-    for (const { url, rating, drive, ...row } of result.value) {
-      const shareId = drive && identity({ url, type: drive });
-      const previous = shared.get(shareId);
-      if (previous) {
-        // The same public share may be posted again with its access code.
-        if (!new URL(previous.url).search && new URL(url).search) Object.assign(previous, { url, source });
-        continue;
-      }
-      const key = row.infoHash || norm(row.code || row.title);
+    if (result.value.length)
+      lists.push(
+        result.value.map(({ url, rating, drive, ...row }) => ({
+          ...row,
+          links: [{ source, rating, url, ...(drive && { drive }) }],
+        })),
+      );
+  }
+  const indexed = !lists.length && records.length > 0;
+  if (indexed || (env.CATALOG_DIRECTORY && records.length)) lists.push(records);
+
+  // Interleave results before applying the display limit, so one long
+  // response cannot hide all the other catalogs. Keep all links for a work.
+  const length = Math.max(0, ...lists.map((rows) => rows.length));
+  for (let i = 0; i < length; i++) {
+    for (const rows of lists) {
+      const row = rows[i];
+      if (!row) continue;
+      const key = recordKey(kind, row, row.links[0].url);
       if (!key || (row.infoHash && found.has(key))) continue;
-      if (!found.has(key)) found.set(key, { ...row, links: [] });
-      const item = found.get(key);
-      if (item.links.some((link) => link.url === url)) continue;
-      const link = { source, rating, url, ...(drive && { drive }) };
-      if (drive) shared.set(shareId, link);
-      item.links.push(link);
+      const item = found.get(key) || { ...row, links: [] };
+      for (const link of row.links) {
+        const shareId = link.drive && identity({ url: link.url, type: link.drive });
+        const previous = shared.get(shareId);
+        if (previous) {
+          // Prefer a public share that includes its access code.
+          if (!new URL(previous.url).search && new URL(link.url).search) Object.assign(previous, link);
+          continue;
+        }
+        if (item.links.some((v) => v.url === link.url)) continue;
+        if (link.drive) shared.set(shareId, link);
+        item.links.push(link);
+      }
+      if (item.links.length) found.set(key, item);
     }
   }
-  const indexed = pick && !found.size ? indexedPicks(env, profile, kind, pick) : [];
-  const items = indexed.length ? indexed : [...found.values()];
-  const key = norm(q);
+  const items = [...found.values()];
+  const key = norm(code || q);
   const exact = (item) => norm(item.code || item.title) === key;
   items.sort((a, b) => Number(exact(b)) - Number(exact(a)));
   return {
     items: items.slice(0, 30),
     unavailable,
     failed: !items.length && unavailable.length === sources.length,
-    ...(indexed.length && { indexed: true }),
+    ...(indexed && { indexed: true }),
     ...(sites.length && { sites }),
   };
 }

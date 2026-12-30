@@ -3,7 +3,7 @@ import { $, el, icon } from "./ui.js";
 
 export let user = null;
 let session;
-export async function request(path, body, account, signal) {
+export async function request(path, body, account, signal, readStream) {
   let response;
   try {
     const timeout = AbortSignal.timeout(15000);
@@ -11,6 +11,7 @@ export async function request(path, body, account, signal) {
       method: body ? "POST" : "GET",
       headers: {
         ...(account ? { "X-Account": account } : {}),
+        ...(readStream ? { Accept: "application/x-ndjson" } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body && JSON.stringify(body),
@@ -20,7 +21,9 @@ export async function request(path, body, account, signal) {
   } catch {
     throw Error(tr("暂时无法连接，请检查网络后重试。"));
   }
-  const data = await response.json().catch(() => null);
+  const streaming =
+    readStream && response.ok && response.headers.get("Content-Type")?.startsWith("application/x-ndjson");
+  const data = await (streaming ? readStream(response.body) : response.json()).catch(() => null);
   if (response.status === 401 && user && account === user.id) {
     $("editor").close();
     setUser(null);

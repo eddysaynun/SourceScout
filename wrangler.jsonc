@@ -51,6 +51,12 @@
       }
     }
   ],
+  "kv_namespaces": [
+    {
+      "binding": "CATALOG_DIRECTORY",
+      "id": "14e7818a64874e70a8e8a6f52bb6b9ab"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

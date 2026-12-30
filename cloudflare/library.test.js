@@ -534,3 +534,80 @@ dbTest(
       assert.doesNotMatch(JSON.stringify(await api(path, null, 200, null)), /avatar|githubusercontent/);
   },
 );
+
+dbTest(
+  "streaming search checks the grant before storage and emits matches while catalogs are pending",
+  async (api, db, cookies, t) => {
+    const { entry } = sample;
+    const headers = { "X-Account": (await api("auth/session")).user.id };
+    const { grant } = await api("restricted/confirm", { entry, confirmed: true }, 200, owner, headers);
+    const keys = [];
+    const env = {
+      ...config,
+      DB: db,
+      CATALOG_RULES: JSON.stringify({
+        version: "v1",
+        visual: [["ocean", "海"]],
+        focus: ["ocean"],
+        providers: {},
+      }),
+      CATALOG_DIRECTORY: {
+        get: async (key) => {
+          keys.push(key);
+          return {
+            version: "v1",
+            kind: "image",
+            items: [
+              { title: "Ocean", links: [{ source: "Museum", url: "https://www.clevelandart.org/art/123" }] },
+            ],
+          };
+        },
+      },
+    };
+    const request = (overrides = {}) =>
+      worker.fetch(
+        new Request(origin + "/api/restricted/search", {
+          method: "POST",
+          headers: {
+            origin,
+            ...headers,
+            Cookie: cookies[owner],
+            "Content-Type": "application/json",
+            Accept: "application/x-ndjson",
+          },
+          body: JSON.stringify({ entry, grant, kind: "image", q: "海", ...overrides }),
+        }),
+        env,
+      );
+    assert.equal((await request({ grant: null })).status, 403);
+    assert.equal((await request({ kind: "unknown" })).status, 400);
+    assert.equal((await request({ q: "https://example.org" })).status, 400);
+    assert.deepEqual(keys, []);
+    let finish;
+    const gate = new Promise((resolve) => {
+      finish = resolve;
+    });
+    t.mock.method(globalThis, "fetch", async (raw) => {
+      await gate;
+      return new URL(raw).host === "commons.wikimedia.org"
+        ? Response.json({ query: { search: [{ ns: 6, pageid: 22, title: "File:Ocean_Wave.png" }] } })
+        : new Response(null, { status: 503 });
+    });
+    const response = await request();
+    assert.match(response.headers.get("content-type"), /^application\/x-ndjson/);
+    assert.match(response.headers.get("cache-control"), /no-store/);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    const { partial } = JSON.parse((await reader.read()).value);
+    assert.deepEqual(keys, ["v1:image"]);
+    assert.equal(partial.indexed, true);
+    assert.equal(partial.items[0].title, "Ocean");
+    finish();
+    const { result } = JSON.parse((await reader.read()).value);
+    assert.deepEqual(
+      result.items.map((i) => i.title),
+      ["Ocean Wave", "Ocean"],
+    );
+    assert.equal((await reader.read()).done, true);
+    assert.deepEqual(keys, ["v1:image"]);
+  },
+);

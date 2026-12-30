@@ -35,6 +35,23 @@ function sourceLink({ source, url, rating, error, drive }) {
   return link;
 }
 
+async function readResults(body, preview) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  let result = null;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return result;
+    const frames = (buffer + value).split("\n");
+    buffer = frames.pop();
+    for (const frame of frames) {
+      const data = JSON.parse(frame);
+      if (data.partial) preview(data.partial);
+      if (data.result) result = data.result;
+    }
+  }
+}
+
 function magnetButton(hash) {
   const value = "magnet:?xt=urn:btih:" + hash;
   const copy = button(
@@ -136,7 +153,16 @@ export function mount(root, signal) {
     if (grant) showResults();
     else draw();
     try {
-      const data = await request("restricted/" + action, { entry, ...body }, user.id, task.signal);
+      const stream =
+        action === "search" && typeof TextDecoderStream !== "undefined"
+          ? (body) =>
+              readResults(body, (partial) => {
+                if (task.signal.aborted) return;
+                result = partial;
+                showResults();
+              })
+          : undefined;
+      const data = await request("restricted/" + action, { entry, ...body }, user.id, task.signal, stream);
       if (task.signal.aborted) return;
       if (action === "open") notice = data;
       else if (action === "confirm") {
@@ -175,8 +201,12 @@ export function mount(root, signal) {
     const items = drive
       ? result.items.filter((item) => item.links.some((link) => link.drive === drive))
       : result.items;
-    if (result.sites?.length) {
-      sites.append(t("在其他站点搜索"), ...result.sites.map(sourceLink));
+    const shortcuts = result.sites || [];
+    if (shortcuts.length) {
+      sites.append(
+        t("在其他站点搜索"),
+        ...shortcuts.map((site) => sourceLink(unavailable.find((v) => v.url === site.url) || site)),
+      );
     }
     status.textContent = items.length
       ? count(items.length, " 条")
@@ -207,9 +237,11 @@ export function mount(root, signal) {
         status.append(picker);
       }
     }
-    if (unavailable.length) {
+    if (pending || message) status.append(" · " + t(pending ? "搜索中…" : message));
+    const missing = unavailable.filter((v) => !shortcuts.some((site) => site.url === v.url));
+    if (missing.length) {
       const fallback = el("span", t("来源异常，前往原站"), "inline");
-      fallback.append(...unavailable.map(sourceLink));
+      fallback.append(...missing.map(sourceLink));
       status.append(fallback);
     }
     for (const item of items) {

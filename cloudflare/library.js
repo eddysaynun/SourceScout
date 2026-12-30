@@ -1,6 +1,7 @@
 import { withAvatar, maxAvatar } from "./avatars.js";
 import { settings, auth, currentUser, confirmCatalog, confirmedCatalog } from "./auth.js";
-import { catalogPicks, catalogProfile } from "./catalog-profile.js";
+import { catalogKinds, catalogPicks, catalogProfile } from "./catalog-profile.js";
+import { searchTerm } from "../web/restricted-query.js";
 import { restrictedSearch } from "./restricted.js";
 import { categories, collection, maxBytes, snapshot } from "../web/collection.js";
 import { now } from "./common.js";
@@ -15,6 +16,38 @@ const reply = (data, status = 200, headers = {}) =>
 const error = (status, message) => reply({ error: message }, status);
 const missing = () => error(404, "专题不存在或已撤回。");
 const conflict = () => error(409, "专题已在其他页面更改，请刷新后重试。");
+
+// Both frames belong to the same authorized request and consume one search.
+// Non-streaming clients continue to receive a single JSON response.
+function streamSearch(search) {
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const body = new ReadableStream({
+    async start(controller) {
+      const send = (frame) => {
+        if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(frame) + "\n"));
+      };
+      try {
+        const result = await search((partial) => send({ partial }));
+        send({ result });
+      } catch {
+        send({ error: true });
+      } finally {
+        if (!cancelled) controller.close();
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store, no-transform",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
 
 async function input(req, limit = maxBytes + 1024) {
   if (!/^application\/json(?:;|$)/i.test(req.headers.get("content-type")) || !req.body) return;
@@ -308,7 +341,7 @@ async function handle(req, env) {
     const data = await input(req, 2048).catch(() => null);
     if (!data || typeof data !== "object" || Array.isArray(data) || url.search)
       return error(400, "请求无效。");
-    const profile = catalogProfile(env.CATALOG_PROFILE);
+    const profile = catalogProfile(env.CATALOG_PROFILE, env.CATALOG_RULES);
     if (!profile || data.entry !== profile.entry) return error(404, "页面不存在。");
     if (path === "/api/restricted/open") return reply({ title: profile.title, accept: profile.accept });
     if (path === "/api/restricted/confirm") {
@@ -320,8 +353,12 @@ async function handle(req, env) {
       });
     }
     if (!(await confirmedCatalog(req, profile, data.grant))) return error(403, "请先确认访问条件。");
-    const result = await restrictedSearch(profile, data.kind, data.q, env);
-    return result ? reply(result) : error(400, "请填写作品名或编号，不要输入链接。");
+    if (!catalogKinds.includes(data.kind) || !searchTerm(data.q))
+      return error(400, "请填写作品名或编号，不要输入链接。");
+    const search = (preview) => restrictedSearch(profile, data.kind, data.q, env, preview);
+    if (req.headers.get("Accept") === "application/x-ndjson" && profile.rules && env.CATALOG_DIRECTORY)
+      return streamSearch(search);
+    return reply(await search());
   }
   if (reading && path === "/api/library/marks") {
     // Aggregate per collection to avoid thousands of rows or one large D1 cell.

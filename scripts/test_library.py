@@ -804,6 +804,54 @@ class RestrictedTest(WorkerBrowserCase):
         expect(p.locator(".restrictedStatus a")).to_be_visible()
         self.assertTrue(p.evaluate("document.body.scrollWidth <= innerWidth"))
 
+    def test_directory_preview_updates_and_stale_stream_cannot_replace_a_new_category(self):
+        p = self.visit("#demo+", width=360)
+        p.locator(".restricted .btn.primary").click()
+        register(p, "小蓝")
+        p.get_by_role("button", name=CATALOG["accept"][0]).click()
+        p.locator(".restrictedKinds [data-kind=image]").click()
+        field = p.locator(".restricted .bar input")
+        rows = p.locator(".restrictedList h2")
+        p.evaluate("""() => {
+            const original = window.fetch;
+            window.fetch = (url, options) => {
+                if (url !== '/api/restricted/search') return original(url, options);
+                if (options.headers.Accept !== 'application/x-ndjson') throw Error('Missing stream support');
+                const site = {source:'Collection', url:'https://example.org/search'};
+                const data = title => ({
+                    items:[{title, links:[site]}], sites:[site],
+                    unavailable:[{...site, error:'HTTP 403'}], failed:false
+                });
+                const encode = obj => new TextEncoder().encode(JSON.stringify(obj) + '\\n');
+                const body = new ReadableStream({start(controller) {
+                    const initial = encode({partial:{...data('入选作品'), indexed:true}});
+                    const split = initial.indexOf(0xe5) + 1;
+                    controller.enqueue(initial.slice(0, split));
+                    controller.enqueue(initial.slice(split));
+                    window.finishSearch = () => {
+                        controller.enqueue(encode({result:data('新作品')}));
+                        controller.close();
+                    };
+                }});
+                return Promise.resolve(new Response(body, {headers:{'Content-Type':'application/x-ndjson'}}));
+            };
+        }""")
+        field.fill("海")
+        field.press("Enter")
+        expect(rows).to_have_text("入选作品")
+        expect(p.locator(".restrictedStatus")).to_contain_text("搜索中")
+        p.evaluate("finishSearch()")
+        expect(rows).to_have_text("新作品")
+        expect(p.locator(".restrictedSites a")).to_have_count(1)
+        expect(p.locator(".restrictedStatus a")).to_have_count(0)
+        field.fill("蓝海")
+        field.press("Enter")
+        expect(rows).to_have_text("入选作品")
+        p.locator(".restrictedKinds [data-kind=photo]").click()
+        p.evaluate("finishSearch()")
+        expect(rows).to_have_count(0)
+        expect(p.locator(".restrictedStatus")).to_be_empty()
+
     def test_provider_return_does_not_auto_confirm_and_exit_cancels_search(self):
         p = self.visit("#demo+", 375)
         p.emulate_media(color_scheme="dark")
