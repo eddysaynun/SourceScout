@@ -111,7 +111,11 @@ dbTest(
       await api(search, body, 401, null);
       await api(search, body, 403, owner, account);
     }
-    const { grant, lifetime } = await api(confirm, yes, 200, owner, account);
+    const { grant, lifetime, picks } = await api(confirm, yes, 200, owner, account);
+    assert.deepEqual(Object.keys(picks), Object.keys(sample.picks));
+    assert.deepEqual(picks.video[0], sample.picks.video[0].slice(0, 2));
+    assert.ok(!JSON.stringify(picks).includes(sample.picks.video[0][2]));
+    assert.ok(!JSON.stringify(await api("auth/session")).includes(sample.picks.video[0][0]));
     assert.equal(lifetime, 1800);
     assert.ok(!JSON.stringify(await api("auth/session")).includes(grant.signature));
     const body = { ...query, grant };

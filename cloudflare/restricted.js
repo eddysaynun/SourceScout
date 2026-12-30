@@ -1,6 +1,8 @@
 // Only called after the session and access checks. No shared index, heat, cache,
 // verification queue or public-search fallback. Keep upstream payloads private.
 import { identity, norm } from "./common.js";
+import { catalogKinds } from "./catalog-profile.js";
+import { indexedPicks } from "./catalog-index.js";
 import { addCatalogs, plain, read, text, year } from "./restricted-catalogs.js";
 import { searchTerm } from "../web/restricted-query.js";
 
@@ -15,23 +17,65 @@ function dvdCode(value) {
   return match && match[1].toUpperCase() + "-" + String(Number(match[2])).padStart(3, "0");
 }
 
-async function works(base, q, code) {
-  const html = await read(base + "?" + new URLSearchParams({ q }));
+const creatorLink = (base, name) => new URL("/talents/" + encodeURIComponent(name), base).href;
+async function works(base, q, code, byCreator = false) {
+  const url = byCreator ? creatorLink(base, q) : base + "?" + new URLSearchParams({ q });
+  const html = await read(url, byCreator ? 4000 : 5500);
   const json = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)?.[1];
   const page = JSON.parse(json).props.pageProps;
-  if (page.q !== q || !Array.isArray(page.works)) throw Error("Unexpected catalog");
+  if ((byCreator ? page.name : page.q) !== q || !Array.isArray(page.works)) throw Error("Unexpected catalog");
   const rows = [];
   for (const work of page.works) {
     const id = text(work?.work_id);
-    const prefix = text(work?.prefix);
+    const prefix = work?.prefix;
     const title = text(work?.title);
-    if (!title || !/^[\w-]{1,50}$/.test(prefix) || !/^[\w-]{2,64}$/.test(id)) continue;
+    if (!title || typeof prefix !== "string" || !/^[\w-]{0,50}$/.test(prefix) || !/^[\w-]{2,64}$/.test(id))
+      continue;
     if (code && dvdCode(id) !== code) continue;
+    if (
+      byCreator &&
+      !(Array.isArray(work.actors) && work.actors.some((a) => norm(text(a?.name)) === norm(q)))
+    )
+      continue;
     // The catalog also lists stills and books. Use video releases only.
     if (!Array.isArray(work.products) || !work.products.some((v) => v?.content_type === "video")) continue;
-    rows.push({ title, code: id, year: year(work.min_date), url: base + "/" + prefix + ":" + id });
+    // The default publisher's canonical path is /works/ID, with no colon.
+    rows.push({
+      title,
+      code: id,
+      year: year(work.min_date),
+      url: base + "/" + (prefix ? prefix + ":" : "") + id,
+    });
   }
   return rows;
+}
+
+// Use exact, localized person labels only. A catalog title or a partial name
+// should never turn into the first person returned by a general search.
+async function creatorName(q) {
+  const language = /^\p{Script=Han}{2,8}$/u.test(q)
+    ? "zh"
+    : /^[a-z]{2,20} [a-z]{2,20}$/i.test(q)
+      ? "en"
+      : null;
+  if (!language) return;
+  const data = await wiki({ action: "wbsearchentities", language, uselang: "ja", search: q, limit: 5 }, 2400);
+  const names = data.search.filter(
+    (v) =>
+      norm(text(v.match?.text)) === norm(q) &&
+      /女優|俳優|タレント|モデル/.test(v.description) &&
+      /^[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}ー]{2,24}$/u.test(v.label),
+  );
+  if (names.length === 1) return names[0].label;
+}
+
+async function findWorks(base, q, code, knownCreator) {
+  if (code) return works(base, code, code);
+  if (knownCreator) {
+    const rows = await works(base, q, null, true).catch(() => []);
+    if (rows.length) return rows;
+  }
+  return works(base, q);
 }
 
 async function lookup(base, code) {
@@ -159,18 +203,28 @@ async function wikiTitles(srsearch, title, rating) {
   return rows;
 }
 
-export async function restrictedSearch(profile, kind, raw) {
+export async function restrictedSearch(profile, kind, raw, env = {}) {
   let q = searchTerm(raw);
-  if (!q) return;
+  if (!q || !catalogKinds.includes(kind)) return;
+  const input = norm(q);
+  const match = (row) => row.some((term) => norm(term) === input);
+  const pick = profile.picks?.[kind]?.find(match);
+  if (pick) q = pick[2] || pick[1];
   const { ratings, filters, sources: providers } = profile;
   const sources = [];
   const code = kind === "video" && dvdCode(q);
+  const credit = kind === "video" && !pick && !code && profile.creators?.find(match);
   if (kind === "video") {
     const { works: catalog, release } = providers;
-    const url = catalog.url + "?" + new URLSearchParams({ q: code || q });
-    sources.push([catalog.name, url, works(catalog.url, code || q, code)]);
+    if (credit) q = credit[0];
+    const creator =
+      !!credit || (!!pick && !code && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(q));
+    const url = creator
+      ? creatorLink(catalog.url, q)
+      : catalog.url + "?" + new URLSearchParams({ q: code || q });
+    sources.push([catalog.name, url, findWorks(catalog.url, q, code, creator)]);
     if (code) sources.push([release.name, new URL("/", release.url).href, lookup(release.url, code)]);
-  } else if (typeof kind === "string" && Object.hasOwn(media, kind)) {
+  } else if (Object.hasOwn(media, kind)) {
     q = await englishTitle(kind, q).catch(() => q);
     sources.push(["NZ Classification Office", nzLink(ratings, kind, q), classifications(ratings, kind, q)]);
     if (kind === "game") sources.push(["PEGI", gameLink(ratings, q), games(ratings, q)]);
@@ -178,7 +232,7 @@ export async function restrictedSearch(profile, kind, raw) {
       const url = kodansha + "/search/?" + new URLSearchParams({ q, age_rating: String(ratings.minimum) });
       sources.push(["Kodansha", url, books(ratings, q)]);
     }
-  } else if (!["image", "photo", "doujin", "magnet", "drive"].includes(kind)) return;
+  }
   const sites = addCatalogs(profile, sources, kind, q, code);
   if (!code && filters[kind]) {
     const { type, filter, rating } = filters[kind];
@@ -192,6 +246,22 @@ export async function restrictedSearch(profile, kind, raw) {
   const unavailable = [];
   const shared = new Map();
   const results = await Promise.allSettled(sources.map(([, , response]) => response));
+  // Try a translated credit only after all ordinary sources missed. Avoid an
+  // extra person lookup for studios, work titles and exact product codes.
+  if (
+    kind === "video" &&
+    !pick &&
+    !code &&
+    !credit &&
+    results[0].status === "fulfilled" &&
+    !results.some((r) => r.status === "fulfilled" && r.value.length)
+  ) {
+    const name = await creatorName(q).catch(() => null);
+    if (name) {
+      sources[0][1] = creatorLink(providers.works.url, name);
+      [results[0]] = await Promise.allSettled([works(providers.works.url, name, null, true)]);
+    }
+  }
   for (const [index, [source, fallback]] of sources.entries()) {
     const result = results[index];
     if (result.status === "rejected") {
@@ -220,14 +290,16 @@ export async function restrictedSearch(profile, kind, raw) {
       item.links.push(link);
     }
   }
-  const items = [...found.values()];
+  const indexed = pick && !found.size ? indexedPicks(env, profile, kind, pick) : [];
+  const items = indexed.length ? indexed : [...found.values()];
   const key = norm(q);
   const exact = (item) => norm(item.code || item.title) === key;
   items.sort((a, b) => Number(exact(b)) - Number(exact(a)));
   return {
     items: items.slice(0, 30),
     unavailable,
-    failed: unavailable.length === sources.length,
+    failed: !items.length && unavailable.length === sources.length,
+    ...(indexed.length && { indexed: true }),
     ...(sites.length && { sites }),
   };
 }

@@ -6,7 +6,7 @@ import { request, user } from "./library-entry.js";
 import { maxTitleLength, searchTerm } from "./restricted-query.js";
 
 const categories = {
-  video: ["视频", "片名或编号"],
+  video: ["视频", "人名、片名或编号"],
   image: ["图片", "图名或作者"],
   photo: ["写真", "写真集或摄影师"],
   doujin: ["同人", "作品名或作者"],
@@ -65,7 +65,7 @@ function magnetButton(hash) {
 export function mount(root, signal) {
   const entry = location.hash.slice(1);
   const localized = (labels) => labels[english ? 1 : 0];
-  let notice, videoLabel, grant, timer, expiresAt, pending, result, message;
+  let notice, videoLabel, picks, grant, timer, expiresAt, pending, result, message;
   let kind = "video";
   let drive = "";
   const panel = el("section", "", "publicReader restricted");
@@ -85,6 +85,8 @@ export function mount(root, signal) {
   bar.append(icon("search", 22), input, submit);
   const choices = el("div", "", "restrictedKinds");
   choices.setAttribute("role", "group");
+  const suggestions = el("div", "", "restrictedPicks");
+  suggestions.setAttribute("role", "group");
   const status = el("p", "", "restrictedStatus");
   status.setAttribute("role", "status");
   const sites = el("div", "", "inline restrictedSites");
@@ -105,7 +107,9 @@ export function mount(root, signal) {
   function lock() {
     clearTimeout(timer);
     clear();
-    grant = videoLabel = null;
+    grant = videoLabel = picks = null;
+    suggestions.replaceChildren();
+    choices.replaceChildren();
     kind = "video";
     panel.replaceChildren();
     if (signal.aborted) root.replaceChildren();
@@ -137,6 +141,7 @@ export function mount(root, signal) {
       if (action === "open") notice = data;
       else if (action === "confirm") {
         videoLabel = data.video;
+        picks = data.picks;
         grant = data.grant;
         expiresAt = Date.now() + data.lifetime * 1000;
         timer = setTimeout(lock, data.lifetime * 1000);
@@ -158,6 +163,10 @@ export function mount(root, signal) {
 
   function showResults() {
     submit.textContent = t(pending ? "停止" : "搜索");
+    for (const b of suggestions.querySelectorAll("button")) {
+      if (b.textContent === input.value && (pending || result)) b.setAttribute("aria-current", "true");
+      else b.removeAttribute("aria-current");
+    }
     list.replaceChildren();
     sites.replaceChildren();
     status.textContent = pending ? t("搜索中…") : t(message || "");
@@ -178,6 +187,7 @@ export function mount(root, signal) {
               ? "部分来源查询失败，暂未找到结果。"
               : "没有匹配的资源",
         );
+    if (items.length && result.indexed) status.append(" · " + t("目录收录"));
     if (items.length && (kind === "magnet" || kind === "drive")) status.append(" · " + t("未检测"));
     if (kind === "drive") {
       const drives = new Set(
@@ -217,6 +227,32 @@ export function mount(root, signal) {
     }
   }
 
+  function showPicks() {
+    suggestions.replaceChildren();
+    const rows = picks?.[kind];
+    if (!rows?.length) return;
+    const title = el("span", t("热门推荐"));
+    title.prepend(icon("rising", 17));
+    suggestions.setAttribute("aria-label", title.textContent);
+    const terms = el("div");
+    for (const labels of rows) {
+      const term = localized(labels);
+      terms.append(
+        button(
+          term,
+          () => {
+            if (pending && input.value === term) return;
+            clear();
+            input.value = term;
+            form.requestSubmit();
+          },
+          "pickTerm",
+        ),
+      );
+    }
+    suggestions.append(title, terms);
+  }
+
   function select(next) {
     // Reuse a title when looking for its files. Submission stays explicit.
     if (kind !== next) clear(next !== "magnet" && next !== "drive");
@@ -224,6 +260,7 @@ export function mount(root, signal) {
     for (const b of choices.children) b.setAttribute("aria-pressed", String(b.dataset.kind === kind));
     input.placeholder = t(categories[kind][1]);
     input.setAttribute("aria-label", input.placeholder);
+    showPicks();
     showResults();
   }
 
@@ -269,7 +306,7 @@ export function mount(root, signal) {
         return b;
       }),
     );
-    panel.append(heading, form, sites, status, list);
+    panel.append(heading, form, suggestions, sites, status, list);
     select(kind);
     if (matchMedia("(pointer:fine)").matches) input.focus({ preventScroll: true });
   }

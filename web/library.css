@@ -987,6 +987,46 @@ body:has(#editor[open]) {
 .restrictedKinds .btn {
   padding-inline: 11px;
 }
+.restrictedPicks:not(:empty) {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  margin: 13px 0 3px;
+  font-size: 0.875rem;
+}
+.restrictedPicks > span {
+  display: inline-flex;
+  min-height: 36px;
+  gap: 5px;
+  align-items: center;
+  color: var(--soft);
+  white-space: nowrap;
+}
+.restrictedPicks svg {
+  color: var(--blue);
+}
+.restrictedPicks > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+}
+.restrictedPicks:lang(en) > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 1;
+}
+.restrictedPicks .pickTerm {
+  min-height: 36px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  color: var(--ink);
+}
+.restrictedPicks .pickTerm:is(:hover, :focus-visible, [aria-current]) {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
 .restrictedSites {
   gap: 0 18px;
   color: var(--soft);
@@ -1052,6 +1092,22 @@ body:has(#editor[open]) {
   text-decoration: underline;
 }
 @container (max-width: 740px) {
+  .restrictedPicks:not(:empty) {
+    display: block;
+    margin-top: 14px;
+  }
+  .restrictedPicks > div {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 10px;
+  }
+  .restrictedPicks .pickTerm {
+    min-height: 44px;
+    padding: 6px 0;
+  }
+  .restrictedPicks:lang(en) > div {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .restrictedKinds {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1062,6 +1118,11 @@ body:has(#editor[open]) {
     min-height: 44px;
     padding-inline: 2px;
     font-size: 0.8125rem;
+  }
+}
+@container (max-width: 340px) {
+  .restrictedPicks > div {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 650px) {

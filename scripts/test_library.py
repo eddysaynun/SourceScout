@@ -615,6 +615,68 @@ class LibraryTest(WorkerBrowserCase):
 
 
 class RestrictedTest(WorkerBrowserCase):
+    def test_popular_picks_are_opt_in_localized_and_scoped_to_the_selected_category(self):
+        p = self.visit("#" + ENTRY, 320)
+        gate = p.locator(".restricted .btn.primary")
+        picks = p.locator(".restrictedPicks button")
+        field = p.locator(".restricted .bar input")
+        gate.click()
+        register(p, "小溪")
+        expect(gate).to_have_text(CATALOG["accept"][0])
+        expect(picks).to_have_count(0)
+        expect(p.locator("body")).not_to_contain_text(CATALOG["picks"]["video"][0][0])
+        seen = []
+
+        def respond(route):
+            data = route.request.post_data_json
+            seen.append((data["kind"], data["q"]))
+            route.fulfill(json={
+                "items": [{"title": data["q"], "links": [{"url": "https://example.org/", "source": "Example"}]}],
+                "unavailable": [], "failed": False, "indexed": True,
+            })
+
+        p.route("**/api/restricted/search", respond)
+        gate.click()
+        expect(field).to_have_attribute("placeholder", "人名、片名或编号")
+        for i, (kind, rows) in enumerate(CATALOG["picks"].items()):
+            p.locator(f".restrictedKinds [data-kind={kind}]").click()
+            expect(picks).to_have_text([row[0] for row in rows])
+            self.assertEqual(len(seen), i)
+            picks.first.click()
+            expect(field).to_have_value(rows[0][0])
+            expect(p.locator(".restrictedList h2")).to_have_text(rows[0][0])
+            expect(p.locator(".restrictedStatus")).to_contain_text("目录收录")
+            expect(picks.first).to_have_attribute("aria-current", "true")
+            self.assertEqual(seen[-1], (kind, rows[0][0]))
+            self.assertTrue(p.evaluate("document.body.scrollWidth <= innerWidth"))
+        p.locator(".restrictedKinds [data-kind=video]").click()
+        p.click("#language")
+        expect(picks).to_have_text([row[1] for row in CATALOG["picks"]["video"]])
+        self.assertEqual(len(seen), len(CATALOG["picks"]))
+        field.fill("https://invalid.example/link")
+        field.press("Enter")
+        picks.first.press("Enter")
+        term = CATALOG["picks"]["video"][0][1]
+        expect(p.locator(".restrictedList h2")).to_have_text(term)
+        self.assertEqual(seen[-1], ("video", term))
+        field.fill("new query")
+        expect(p.locator(".restrictedPicks [aria-current]")).to_have_count(0)
+        self.assertTrue(p.evaluate("document.body.scrollWidth <= innerWidth"))
+        blocked = []
+        p.route("**/api/restricted/search", lambda route: blocked.append(route), times=1)
+        with p.expect_request("**/api/restricted/search"):
+            picks.first.click()
+        expect(p.locator(".restrictedStatus")).to_have_text("Searching…")
+        picks.nth(1).click()
+        chosen = CATALOG["picks"]["video"][1][1]
+        expect(p.locator(".restrictedList h2")).to_have_text(chosen)
+        blocked[0].fulfill(json={"items": [{"title": "Stale", "links": []}], "unavailable": []})
+        expect(field).to_have_value(chosen)
+        expect(p.locator(".restrictedList h2")).to_have_text(chosen)
+        p.get_by_role("button", name="Exit", exact=True).click()
+        expect(picks).to_have_count(0)
+        self.assertNotIn(term, p.evaluate("JSON.stringify([localStorage, sessionStorage, history.state])"))
+
     def test_specialized_categories_links_copy_and_drive_filter(self):
         p = self.visit("#demo+", width=320)
         p.locator(".restricted .btn.primary").click()

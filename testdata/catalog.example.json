@@ -3,6 +3,24 @@
   "title": ["专题检索", "Collection search"],
   "accept": ["确认并进入", "Confirm and enter"],
   "video": ["视频作品", "Videos"],
+  "picks": {
+    "video": [
+      ["制片组甲", "Studio Alpha", "制作チーム甲", "製片組甲"],
+      ["日出", "Sunrise"],
+      ["雪国", "Snow Country"],
+      ["北海", "Northern Sea"],
+      ["大都会", "Metropolis"],
+      ["雨中曲", "Singing in the Rain"]
+    ],
+    "image": [["版画", "Prints"], ["水彩", "Watercolor"]],
+    "photo": [["山川", "Mountains"], ["星轨", "Star Trails"]],
+    "doujin": [["漫游", "Wander"], ["花火", "Fireworks"]],
+    "film": [["罗生门", "Rashomon"], ["七武士", "Seven Samurai"]],
+    "game": [["深海", "Deep Sea"], ["城市", "Cities"]],
+    "book": [["白鲸", "Moby Dick"], ["秘密花园", "The Secret Garden"]],
+    "magnet": [["开源短片", "Open Movies"], ["公开课", "Open Courses"]],
+    "drive": [["诗集", "Poetry", "诗集"], ["公开资料", "Open Data", "公开资料"]]
+  },
   "ratings": { "minimum": 12, "decision": "PG", "decisionId": "2" },
   "sources": {
     "works": { "name": "Works", "url": "https://works.example/works" },

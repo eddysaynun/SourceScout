@@ -1,6 +1,6 @@
 import { withAvatar, maxAvatar } from "./avatars.js";
 import { settings, auth, currentUser, confirmCatalog, confirmedCatalog } from "./auth.js";
-import { catalogProfile } from "./catalog-profile.js";
+import { catalogPicks, catalogProfile } from "./catalog-profile.js";
 import { restrictedSearch } from "./restricted.js";
 import { categories, collection, maxBytes, snapshot } from "../web/collection.js";
 import { now } from "./common.js";
@@ -313,10 +313,14 @@ async function handle(req, env) {
     if (path === "/api/restricted/open") return reply({ title: profile.title, accept: profile.accept });
     if (path === "/api/restricted/confirm") {
       if (data.confirmed !== true) return error(403, "请先确认访问条件。");
-      return reply({ ...(await confirmCatalog(req, profile)), video: profile.video });
+      return reply({
+        ...(await confirmCatalog(req, profile)),
+        video: profile.video,
+        picks: catalogPicks(profile),
+      });
     }
     if (!(await confirmedCatalog(req, profile, data.grant))) return error(403, "请先确认访问条件。");
-    const result = await restrictedSearch(profile, data.kind, data.q);
+    const result = await restrictedSearch(profile, data.kind, data.q, env);
     return result ? reply(result) : error(400, "请填写作品名或编号，不要输入链接。");
   }
   if (reading && path === "/api/library/marks") {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { restrictedSearch as searchCatalog } from "./restricted.js";
 import { catalogProfile } from "./catalog-profile.js";
+import { buildSelections } from "../scripts/build_catalog_index.js";
 import sample from "../testdata/catalog.example.json" with { type: "json" };
 import worker from "./worker.js";
 
@@ -21,11 +22,19 @@ test("catalog configuration requires a valid entry, filters and fixed HTTPS dest
     (p) => (p.sites.image[0].url = "https://{q}.example/"),
     (p) => (p.sites.photo[0].url = "https://albums.example/q"),
     (p) => (p.subjects.image.topics = []),
+    (p) => (p.picks.video = [["Only one label"]]),
+    (p) => p.picks.game[0].push("https://bad.example"),
+    (p) => (p.picks.extra = []),
+    (p) => (p.picks.film = "query"),
+    (p) => (p.creators = [["Name", "https://bad.example"]]),
   ]) {
     const copy = structuredClone(sample);
     edit(copy);
     assert.equal(catalogProfile(JSON.stringify(copy)), null);
   }
+  const previous = structuredClone(sample);
+  delete previous.picks;
+  assert.deepEqual(catalogProfile(JSON.stringify(previous)), previous);
 });
 
 const html = (text) => new Response(text);
@@ -520,4 +529,142 @@ test("translated visual topics keep the original phrase on outbound searches and
   assert.equal(name.items.length, 0);
   assert.ok(requests[2].searchParams.get("srsearch").includes('intitle:"夏日美术馆"'));
   assert.doesNotMatch(requests[3].searchParams.get("q"), /summer/i);
+});
+
+const credited = {
+  title: "Catalog match",
+  prefix: "",
+  work_id: "DEMO-023",
+  actors: [{ name: sample.picks.video[0][2] }],
+  products: [{ content_type: "video" }],
+};
+const creditPage = (name, works) =>
+  html(
+    '<script id="__NEXT_DATA__">' + JSON.stringify({ props: { pageProps: { name, works } } }) + "</script>",
+  );
+
+test("localized creator names select only exact credits and support unprefixed work paths", async (t) => {
+  const terms = sample.picks.video[0];
+  let queries = 0;
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    const url = new URL(raw);
+    if (url.hostname !== "works.example") return new Response(null, { status: 503 });
+    queries++;
+    if (decodeURIComponent(url.pathname) !== "/talents/" + terms[2]) return worksPage("", []);
+    return creditPage(terms[2], [
+      credited,
+      { ...credited, prefix: "label", work_id: "DEMO-024" },
+      { ...credited, work_id: "DEMO-025", actors: [{ name: terms[2] + " II" }] },
+      { ...credited, work_id: "DEMO-026", products: [{ content_type: "book" }] },
+      { ...credited, work_id: "DEMO-027", prefix: null },
+      { ...credited, work_id: "DEMO-028", prefix: "/unsafe" },
+      { ...credited, work_id: "../bad" },
+    ]);
+  });
+  for (const term of [...terms, "STUDIO   ALPHA", "Ｓｔｕｄｉｏ Ａｌｐｈａ"]) {
+    const found = await restrictedSearch("video", term);
+    assert.deepEqual(
+      found.items.map((i) => i.links[0].url),
+      ["https://works.example/works/DEMO-023", "https://works.example/works/label:DEMO-024"],
+    );
+  }
+  assert.equal(queries, terms.length + 2);
+  const custom = { ...profile, creators: [[terms[2], "Alternate credit"]] };
+  const alternate = await searchCatalog(custom, "video", "Alternate credit");
+  assert.equal(alternate.items[0].code, credited.work_id);
+  assert.equal(queries, terms.length + 3);
+});
+
+test("an empty title search can resolve one exact multilingual credit without guessing", async (t) => {
+  const query = "小林光";
+  const label = sample.picks.video[0][2];
+  let candidates = [{ label, match: { text: query }, description: "日本の俳優" }];
+  let credits = 0;
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    const url = new URL(raw);
+    if (url.hostname === "www.wikidata.org") {
+      if (url.searchParams.get("action") === "wbsearchentities") return Response.json({ search: candidates });
+      return Response.json({ query: { search: [] } });
+    }
+    if (url.hostname !== "works.example") return new Response(null, { status: 503 });
+    if (url.pathname.startsWith("/talents/")) {
+      credits++;
+      return creditPage(label, [credited]);
+    }
+    return worksPage(query, []);
+  });
+  assert.equal((await restrictedSearch("video", query)).items[0].code, credited.work_id);
+  const [person] = candidates;
+  for (const rows of [
+    [person, person],
+    [{ ...person, match: { text: query + "二" } }],
+    [{ ...person, description: "映画" }],
+    [{ ...person, label: "../../escape" }],
+  ]) {
+    candidates = rows;
+    assert.deepEqual((await restrictedSearch("video", query)).items, []);
+  }
+  assert.equal(credits, 1);
+});
+
+test("index entries only cover exact configured terms and never supersede live results", async (t) => {
+  const first = sample.picks.video[0];
+  const key = first[2];
+  const record = {
+    title: "Selected work",
+    code: "EX-12",
+    links: [{ source: "Works", url: "https://works.example/works/EX-12" }],
+  };
+  const rows = [
+    { ...record, ignored: "private field" },
+    ...[
+      "javascript:alert(1)",
+      "https://other.example/item",
+      "https://user@works.example/x",
+      "http://works.example/x",
+      "/bad",
+    ].map((url) => ({ ...record, links: [{ source: "Works", url }] })),
+  ];
+  const env = { CATALOG_INDEX_VIDEO: JSON.stringify({ [key]: rows }) };
+  let available = false;
+  t.mock.method(globalThis, "fetch", async (raw) => {
+    if (available && new URL(raw).hostname === "works.example") return creditPage(key, [credited]);
+    return new Response(null, { status: 503 });
+  });
+  for (const term of first) {
+    const found = await searchCatalog(profile, "video", term, env);
+    assert.equal(found.indexed, true);
+    assert.equal(found.failed, false);
+    assert.equal(found.items.length, 1);
+    assert.equal(found.items[0].code, record.code);
+    assert.doesNotMatch(JSON.stringify(found.items), /private field|other\.example|javascript:/);
+  }
+  assert.equal((await searchCatalog(profile, "book", first[0], env)).items.length, 0);
+  assert.equal((await searchCatalog(profile, "video", first[0] + "乙", env)).items.length, 0);
+  assert.equal(
+    (await searchCatalog(profile, "video", first[0], { CATALOG_INDEX_VIDEO: "{" })).items.length,
+    0,
+  );
+  available = true;
+  const result = await searchCatalog(profile, "video", first[0], env);
+  assert.equal(result.indexed, undefined);
+  assert.equal(result.items[0].code, credited.work_id);
+});
+
+test("catalog selection builder validates every pick and bounds each binding", () => {
+  const picks = { image: sample.picks.image };
+  const config = { ...profile, picks };
+  const books = Object.fromEntries(
+    picks.image.map(([, en]) => [
+      en,
+      Array.from({ length: 5 }, (_, i) => ({
+        title: en + i + "插画".repeat(100),
+        links: [{ source: "Commons", url: "https://commons.wikimedia.org/wiki/Example" }],
+      })),
+    ]),
+  );
+  const result = buildSelections(config, { image: books });
+  assert.ok(Buffer.byteLength(result.CATALOG_INDEX_IMAGE) <= 4800);
+  assert.ok(Object.values(JSON.parse(result.CATALOG_INDEX_IMAGE)).every((rows) => rows.length > 0));
+  assert.throws(() => buildSelections(config, { image: {} }), /No usable result/);
 });
