@@ -582,6 +582,7 @@ dbTest(
     assert.equal((await request({ grant: null })).status, 403);
     assert.equal((await request({ kind: "unknown" })).status, 400);
     assert.equal((await request({ q: "https://example.org" })).status, 400);
+    for (const offset of [-30, 1, 30.5, 2520, "30"]) assert.equal((await request({ offset })).status, 400);
     assert.deepEqual(keys, []);
     let finish;
     const gate = new Promise((resolve) => {

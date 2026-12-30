@@ -84,7 +84,7 @@ export function mount(root, signal) {
   const localized = (labels) => labels[english ? 1 : 0];
   let notice, videoLabel, picks, grant, timer, expiresAt, pending, result, message;
   let kind = "video";
-  let drive = "";
+  let filter = "";
   const panel = el("section", "", "publicReader restricted");
   const form = el("form");
   form.setAttribute("role", "search");
@@ -113,7 +113,7 @@ export function mount(root, signal) {
   function clear(resetInput = true) {
     pending?.abort();
     pending = result = message = null;
-    drive = "";
+    filter = "";
     if (resetInput) input.value = "";
     input.setCustomValidity("");
     list.replaceChildren();
@@ -148,8 +148,10 @@ export function mount(root, signal) {
     if (pending || !user) return;
     const task = new AbortController();
     pending = task;
-    drive = "";
-    message = result = null;
+    filter = "";
+    const previous = body.offset ? result : null;
+    message = null;
+    result = previous;
     if (grant) showResults();
     else draw();
     try {
@@ -171,6 +173,9 @@ export function mount(root, signal) {
         grant = data.grant;
         expiresAt = Date.now() + data.lifetime * 1000;
         timer = setTimeout(lock, data.lifetime * 1000);
+      } else if (previous) {
+        if (data.failed) message = "服务暂时不可用，请稍后重试。";
+        else result = { ...data, items: [...previous.items, ...data.items] };
       } else result = data;
     } catch (error) {
       if (task.signal.aborted) return;
@@ -198,9 +203,14 @@ export function mount(root, signal) {
     status.textContent = pending ? t("搜索中…") : t(message || "");
     if (!result) return;
     const { unavailable, failed } = result;
-    const items = drive
-      ? result.items.filter((item) => item.links.some((link) => link.drive === drive))
-      : result.items;
+    const byDrive = kind === "drive";
+    const field = byDrive ? "drive" : "source";
+    const values = new Set(
+      result.items.flatMap((item) => item.links.map((link) => link[field])).filter(Boolean),
+    );
+    if (!values.has(filter)) filter = "";
+    const visible = (link) => !filter || link[field] === filter;
+    const items = filter ? result.items.filter((item) => item.links.some(visible)) : result.items;
     const shortcuts = result.sites || [];
     if (shortcuts.length) {
       sites.append(
@@ -217,25 +227,35 @@ export function mount(root, signal) {
               ? "部分来源查询失败，暂未找到结果。"
               : "没有匹配的资源",
         );
+    if (!items.length && result.scope) {
+      status.textContent = t("当前目录暂无匹配");
+      status.append(
+        button(
+          t("搜索全部来源"),
+          () => {
+            const query = input.value.normalize("NFKC").trim().slice(result.scope.length).trim();
+            clear();
+            input.value = query;
+            form.requestSubmit();
+          },
+          "linkButton",
+        ),
+      );
+    }
     if (items.length && result.indexed) status.append(" · " + t("目录收录"));
     if (items.length && (kind === "magnet" || kind === "drive")) status.append(" · " + t("未检测"));
-    if (kind === "drive") {
-      const drives = new Set(
-        result.items.flatMap((item) => item.links.map((link) => link.drive)).filter(Boolean),
-      );
-      if (drives.size > 1) {
-        const picker = el("select");
-        picker.setAttribute("aria-label", t("筛选网盘"));
-        picker.append(new Option(t("全部网盘"), ""));
-        for (const key of drives) picker.append(new Option(driveName(key), key));
-        picker.value = drive;
-        picker.onchange = () => {
-          drive = picker.value;
-          showResults();
-          status.querySelector("select").focus({ preventScroll: true });
-        };
-        status.append(picker);
-      }
+    if (values.size > 1) {
+      const picker = el("select");
+      picker.setAttribute("aria-label", t(byDrive ? "筛选网盘" : "筛选来源"));
+      picker.append(new Option(t(byDrive ? "全部网盘" : "全部来源"), ""));
+      for (const key of values) picker.append(new Option(byDrive ? driveName(key) : key, key));
+      picker.value = filter;
+      picker.onchange = () => {
+        filter = picker.value;
+        showResults();
+        status.querySelector("select").focus({ preventScroll: true });
+      };
+      status.append(picker);
     }
     if (pending || message) status.append(" · " + t(pending ? "搜索中…" : message));
     const missing = unavailable.filter((v) => !shortcuts.some((site) => site.url === v.url));
@@ -248,14 +268,23 @@ export function mount(root, signal) {
       const row = el("article");
       const info = el("div");
       info.append(el("h2", item.title));
-      const details = [item.code, item.author, item.year, item.size].filter(Boolean);
+      const code = item.code && !item.title.toUpperCase().includes(item.code.toUpperCase()) ? item.code : "";
+      const details = [code, item.author, item.year, item.size].filter(Boolean);
       if (details.length) info.append(el("small", details.join(" · ")));
       const links = el("div", "", "inline");
       if (kind === "magnet" && /^[a-f0-9]{40}$/.test(item.infoHash))
         links.append(magnetButton(item.infoHash));
-      links.append(...item.links.filter((link) => !drive || link.drive === drive).map(sourceLink));
+      links.append(...item.links.filter(visible).map(sourceLink));
       row.append(info, links);
       list.append(row);
+    }
+    if (result.next && !pending) {
+      const more = button(
+        t("加载更多"),
+        () => run("search", { kind, q: input.value, grant, offset: result.next }),
+        "btn plain",
+      );
+      list.append(more);
     }
   }
 

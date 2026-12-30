@@ -852,6 +852,55 @@ class RestrictedTest(WorkerBrowserCase):
         expect(rows).to_have_count(0)
         expect(p.locator(".restrictedStatus")).to_be_empty()
 
+    def test_catalog_paging_source_filter_and_explicit_broader_search(self):
+        p = self.visit("#demo+", 320)
+        p.locator(".restricted .btn.primary").click()
+        register(p, "长风")
+        p.get_by_role("button", name=CATALOG["accept"][0]).click()
+        field = p.locator(".restricted .bar input")
+        titles = p.locator(".restrictedList h2")
+        requests = []
+
+        def search(route):
+            body = route.request.post_data_json
+            term, offset = body["q"], body.get("offset", 0)
+            requests.append((term, offset))
+            item = {"title": "Ocean", "links": [{"source": "Catalog", "url": "https://example.org/blue"}]}
+            data = {"items": [], "unavailable": [], "failed": False}
+            if term == "Catalog":
+                data.update(items=[dict(item, title="Sea") if offset else item], indexed=True)
+                if not offset:
+                    data["next"] = 30
+            elif term == "Catalog Ocean":
+                data.update(scope="Catalog", indexed=True)
+            else:
+                other = {"title": "Ocean currents", "links": [{"source": "Other", "url": "https://example.org/o"}]}
+                data.update(items=[item, other])
+            route.fulfill(json=data)
+
+        p.route("**/api/restricted/search", search)
+        field.fill("Catalog")
+        field.press("Enter")
+        p.get_by_role("button", name="加载更多", exact=True).click()
+        expect(titles).to_have_text(["Ocean", "Sea"])
+        expect(p.get_by_role("button", name="加载更多", exact=True)).to_have_count(0)
+        field.fill("Catalog Ocean")
+        field.press("Enter")
+        expect(p.locator(".restrictedStatus")).to_contain_text("当前目录暂无匹配")
+        self.assertEqual(requests, [("Catalog", 0), ("Catalog", 30), ("Catalog Ocean", 0)])
+        p.get_by_role("button", name="搜索全部来源").click()
+        expect(field).to_have_value("Ocean")
+        expect(titles).to_have_text(["Ocean", "Ocean currents"])
+        p.get_by_label("筛选来源", exact=True).select_option("Other")
+        expect(titles).to_have_text("Ocean currents")
+        p.click("#language")
+        expect(p.get_by_label("Filter by source")).to_have_value("Other")
+        self.assertTrue(p.evaluate("document.body.scrollWidth<=innerWidth"))
+        p.locator(".restrictedKinds [data-kind=image]").click()
+        expect(titles).to_have_count(0)
+        expect(p.locator(".restrictedStatus select")).to_have_count(0)
+        self.assertEqual(len(requests), 4)
+
     def test_provider_return_does_not_auto_confirm_and_exit_cancels_search(self):
         p = self.visit("#demo+", 375)
         p.emulate_media(color_scheme="dark")

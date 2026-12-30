@@ -199,9 +199,28 @@ async function wikiTitles(srsearch, title, rating) {
   return rows;
 }
 
-export async function restrictedSearch(profile, kind, raw, env = {}, preview) {
+export async function restrictedSearch(profile, kind, raw, env = {}, preview, offset = 0) {
   let q = searchTerm(raw);
   if (!q || !catalogKinds.includes(kind)) return;
+  // An explicitly named directory reads only published record links. Never
+  // forward a directory name or an index page request to unrelated providers.
+  const scope = kind === "video" && profile.rules?.sources?.indexedScreen && profile.rules.providers.screen;
+  if (
+    scope &&
+    (q.toLowerCase() === scope.name.toLowerCase() ||
+      q.toLowerCase().startsWith(scope.name.toLowerCase() + " "))
+  ) {
+    const term = q.slice(scope.name.length).trim();
+    try {
+      const rows = await directoryMatches(env, profile, kind, term, dvdCode(term), scope, offset);
+      const result = { items: rows.slice(0, 30), indexed: true, failed: false, unavailable: [] };
+      if (rows.length > 30) result.next = offset + 30;
+      if (!rows.length && term && !offset) result.scope = scope.name;
+      return result;
+    } catch {
+      return { items: [], failed: true, unavailable: [] };
+    }
+  }
   const input = norm(q);
   const match = (row) => row.some((term) => norm(term) === input);
   const pick = profile.picks?.[kind]?.find(match);

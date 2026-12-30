@@ -11,9 +11,12 @@ const pair = (values) => Array.isArray(values) && values.length === 2 && values.
 // A pick contains two display names, an optional catalog spelling (defaults to
 // the English name) and any additional exact aliases. Keep lookup terms private.
 export function catalogPicks(profile) {
-  return Object.fromEntries(
+  const picks = Object.fromEntries(
     Object.entries(profile.picks || {}).map(([kind, rows]) => [kind, rows.map(([zh, en]) => [zh, en])]),
   );
+  const screen = profile.rules?.sources?.indexedScreen && profile.rules.providers.screen;
+  if (screen) (picks.video ??= []).push([screen.name, screen.name]);
+  return picks;
 }
 
 const validAliases = (row) =>
@@ -98,7 +101,51 @@ function catalogRules(raw) {
   return rules;
 }
 
-export function catalogProfile(raw, extra) {
+// A new edition and its additional origins roll out together. Older Workers
+// continue to read their own edition until the new code is serving requests.
+function catalogSources(raw) {
+  const extra = JSON.parse(raw);
+  const { version, video, comics, feed, channels, imageFilters = {} } = extra;
+  if (
+    !imageFilters ||
+    typeof imageFilters !== "object" ||
+    Array.isArray(imageFilters) ||
+    !Object.entries(imageFilters).every(([name, value]) => /^[a-z_]+$/.test(name) && label(value))
+  )
+    throw Error("Invalid image filters");
+  const origin = (value) => validUrl(value) && new URL(value).origin === value;
+  const source = (v) => label(v?.name) && origin(v.url);
+  if (
+    typeof version !== "string" ||
+    !/^[\w-]{1,24}$/.test(version) ||
+    typeof extra.indexedScreen !== "boolean" ||
+    !video ||
+    Array.isArray(video) ||
+    typeof video !== "object" ||
+    !Object.entries(video).every(
+      ([key, v]) => ["post", "menu", "channel", "serial"].includes(key) && source(v),
+    ) ||
+    !source(comics) ||
+    !origin(comics.api) ||
+    !/^[a-f0-9-]{36}$/.test(comics.tag) ||
+    !label(comics.rating) ||
+    !label(extra.literature) ||
+    !source(feed) ||
+    !Array.isArray(feed.genres) ||
+    !feed.genres.length ||
+    !feed.genres.every(label) ||
+    !Array.isArray(feed.filters) ||
+    !feed.filters.length ||
+    !feed.filters.every((id) => Number.isInteger(id) && id > 0) ||
+    !Array.isArray(channels) ||
+    channels.length > 12 ||
+    !channels.every((c) => typeof c === "string" && /^[a-z0-9_]{4,42}$/i.test(c))
+  )
+    throw Error("Invalid catalog sources");
+  return extra;
+}
+
+export function catalogProfile(raw, extra, sourcesConfig) {
   if (!raw) return null;
   try {
     const profile = JSON.parse(raw);
@@ -141,6 +188,11 @@ export function catalogProfile(raw, extra) {
         return null;
     }
     if (extra) profile.rules = catalogRules(extra);
+    if (profile.rules && sourcesConfig) {
+      profile.rules.sources = catalogSources(sourcesConfig);
+      profile.rules.version = profile.rules.sources.version;
+      if (profile.rules.sources.indexedScreen && !profile.rules.providers.screen) return null;
+    }
     return profile;
   } catch {
     return null;

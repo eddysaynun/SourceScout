@@ -1,6 +1,7 @@
 // Build a private, read-only search directory from reviewed metadata snapshots.
 // Run after npm run build with an ignored folder containing profile.json,
-// rules.json and snapshots/*.json ({kind, q, aliases?, items}). No user logs.
+// rules.json, optional sources.json and snapshots/*.json ({kind, q, aliases?,
+// items}). All links must come from actual listings. No user logs.
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { catalogKinds, catalogProfile } from "../cloudflare/catalog-profile.js";
@@ -23,6 +24,8 @@ export function buildDirectory(profile, snapshots) {
       if (!key) continue;
       if (!group.has(key)) group.set(key, { ...item, links: [], tags: new Set() });
       const entry = group.get(key);
+      if (item.code && item.title !== item.code && entry.title === entry.code) entry.title = item.title;
+      for (const field of ["author", "year"]) if (!entry[field] && item[field]) entry[field] = item[field];
       for (const link of item.links) {
         if (!entry.links.some((v) => v.url === link.url)) entry.links.push(link);
       }
@@ -46,7 +49,10 @@ export function buildDirectory(profile, snapshots) {
 async function build(folder) {
   if (!folder) throw Error("Specify the private input folder");
   const read = (file) => readFile(folder + "/" + file, "utf8");
-  const profile = catalogProfile(await read("profile.json"), await read("rules.json"));
+  const extra = await read("sources.json").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  const profile = catalogProfile(await read("profile.json"), await read("rules.json"), extra);
   if (!profile?.rules) throw Error("Invalid profile");
   const snapshots = [];
   for (const file of (await readdir(folder + "/snapshots")).sort()) {

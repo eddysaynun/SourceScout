@@ -341,7 +341,7 @@ async function handle(req, env) {
     const data = await input(req, 2048).catch(() => null);
     if (!data || typeof data !== "object" || Array.isArray(data) || url.search)
       return error(400, "请求无效。");
-    const profile = catalogProfile(env.CATALOG_PROFILE, env.CATALOG_RULES);
+    const profile = catalogProfile(env.CATALOG_PROFILE, env.CATALOG_RULES, env.CATALOG_SOURCES);
     if (!profile || data.entry !== profile.entry) return error(404, "页面不存在。");
     if (path === "/api/restricted/open") return reply({ title: profile.title, accept: profile.accept });
     if (path === "/api/restricted/confirm") {
@@ -355,7 +355,10 @@ async function handle(req, env) {
     if (!(await confirmedCatalog(req, profile, data.grant))) return error(403, "请先确认访问条件。");
     if (!catalogKinds.includes(data.kind) || !searchTerm(data.q))
       return error(400, "请填写作品名或编号，不要输入链接。");
-    const search = (preview) => restrictedSearch(profile, data.kind, data.q, env, preview);
+    const offset = data.offset ?? 0;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 2490 || offset % 30 !== 0)
+      return error(400, "请求无效。");
+    const search = (preview) => restrictedSearch(profile, data.kind, data.q, env, preview, offset);
     if (req.headers.get("Accept") === "application/x-ndjson" && profile.rules && env.CATALOG_DIRECTORY)
       return streamSearch(search);
     return reply(await search());

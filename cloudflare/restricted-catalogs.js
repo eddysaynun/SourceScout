@@ -135,7 +135,7 @@ async function magnets(origin, url, q) {
 }
 
 // Reuse only the public link parser, never the ingestion/scheduling path.
-async function driveShares(url, channel, q) {
+export async function driveShares(url, channel, q) {
   const html = await read(url);
   const { items, ids } = parseFeed("film", channel, html);
   if (!ids.length && !html.includes("tgme_channel_info")) throw Error("Missing channel");

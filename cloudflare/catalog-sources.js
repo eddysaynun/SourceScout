@@ -1,5 +1,8 @@
 // Only read the result list. Build links from validated identifiers and
 // configured origins, never from arbitrary HTML or media attributes.
+import { addMediaSources } from "./catalog-media.js";
+import { addFileSources } from "./catalog-files.js";
+import { addVideoSources } from "./catalog-video.js";
 import { dvdCode, videoTerms, visualTerms } from "./catalog-terms.js";
 import { matches, matchesVisual, plain, read, text, year } from "./restricted-catalogs.js";
 
@@ -105,6 +108,10 @@ async function videos(key, base, url, code, names) {
 export function addPartnerSources(profile, sources, sites, kind, q, code) {
   const rules = profile.rules;
   if (!rules) return;
+  if (rules.sources) {
+    addMediaSources(profile, sources, kind, q);
+    addFileSources(profile, sources, kind, q);
+  }
   if (kind === "photo" || kind === "image") {
     const terms = visualTerms(q, rules);
     const url = collection + "collection/search?" + new URLSearchParams({ search: terms.at(-1) });
@@ -122,7 +129,11 @@ export function addPartnerSources(profile, sources, sites, kind, q, code) {
         : key === "list"
           ? base + "/search?q=" + value + "&f=all"
           : base + "/search/" + encodeURIComponent(code?.toLowerCase() || term) + "/";
-    if (key === "screen") sites.push({ source: name, url });
+    if (key === "screen") {
+      sites.push({ source: name, url });
+      if (rules.sources?.indexedScreen) continue;
+    }
     sources.push([name, url, videos(key, base, url, code, names)]);
   }
+  if (rules.sources) addVideoSources(profile, sources, q, code);
 }
