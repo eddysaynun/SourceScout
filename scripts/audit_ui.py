@@ -69,7 +69,7 @@ CHECK = r"""touch => {
         el.matches("option,optgroup,script,style,template") || !el.checkVisibility({visibilityProperty:true})) continue;
     const [w,h]=area(el);
     if (!w || !h || el.closest("[hidden]")) continue;
-    if (el.matches("dialog,.fields,.sheetFoot,#filters,.bar,.line,#selection,.sheet,.summary,.dialogFoot,.boardTitle,#side,.shelfHead,.libraryFilters"))
+    if (el.matches("dialog,.fields,.sheetFoot,#filters,.bar,.line,#selection,.sheet,.summary,.dialogFoot,.boardTitle,#side,.shelfHead,.libraryFilters,.settingsBody,#sourceList,#sourceTypes,.checkRow"))
       if (el.scrollWidth>el.clientWidth+1) issues.add("overflow "+tag(el));
     const interactive = el.matches("button, a[href], summary, input, textarea, select, [role=option], [tabindex='0']");
     if (interactive && touch) {
@@ -157,10 +157,13 @@ def run(args):
                         capture("interests")
                         p.click("#applyInterests")
                         p.click("#options")
+                        p.click("#channels [data-id=quark]")
+                        p.click("#channels [data-id=baidu]")
                         capture("channels")
                         p.click("#linkHelp")
                         capture("link-help")
-                        p.click("#options")
+                        p.click("#applySettings")
+                        capture("source-summary")
                         p.fill("#q", "Interstellra")
                         p.wait_for_selector(".suggestion")
                         capture("suggest")
@@ -204,6 +207,9 @@ def run(args):
                             p.wait_for_selector("#rows article")
                             p.add_style_tag(content="html {font-size:200% !important}")
                             capture("large-text")
+                            p.click("#options")
+                            capture("channels-large")
+                            p.click("#closeSettings")
                             p.click("#account")
                             p.click(".authLinks button")
                             capture("register-large")

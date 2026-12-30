@@ -1,6 +1,7 @@
 import { english, t as tr } from "./i18n.js";
 import { navigation } from "./navigation.js";
-import { sharedLink, mediaSources, looksLikeLink } from "./links.js";
+import { sharedLink, looksLikeLink } from "./links.js";
+import { searchOptions } from "./search-options.js";
 import { identifier, modelName, compact } from "./query.js";
 import { profile, interests, recommend, related } from "./recommend.js";
 import { attachSuggestions, titleFor } from "./suggest.js";
@@ -15,11 +16,6 @@ const kinds = {
   paper: ["论文", "输入标题、DOI 或 arXiv 编号"],
   model: ["AI 模型", "输入模型名或模型仓库地址"],
   media: ["媒体", "搜索照片、视频和音频"],
-};
-const suggestedAliases = {
-  红楼梦: "紅樓夢",
-  瘴气营地的青春性事与死亡: "Teenage Sex and Death at Camp Miasma",
-  "obsproject/obs-studio": "obs",
 };
 const preferenceKey = "sourcescout.interests";
 let reader = profile();
@@ -46,70 +42,13 @@ const refreshPin = navigation(
   (v) => shortcut(v).click(),
 );
 $("lens").append(icon("search", 23));
-$("options").append(icon("options", 21));
-function settings(open) {
-  $("settings").hidden = !open;
-  $("options").setAttribute("aria-expanded", String(open));
-}
-$("options").onclick = () => settings($("settings").hidden);
-// An empty selection means all available channels. The category defaults
-// keep non-film queries on the existing official adapters unless opted in.
-const selected = new Set();
-let catalogChannels = { film: ["quark", "baidu", "aliyun", "xunlei", "115", "uc"] };
-function channels() {
-  return selected.size ? [...selected] : [...channelNames.keys()].filter(available);
-}
-function available(id) {
-  if (!id) return true;
-  if (kind === "media") return Object.hasOwn(mediaSources, id);
-  return id === "official" || !!catalogChannels[kind]?.includes(id);
-}
-$("linkHelp").onclick = () => {
-  $("linkTypes").hidden = !$("linkTypes").hidden;
-  $("linkHelp").setAttribute("aria-expanded", String(!$("linkTypes").hidden));
-};
-function updateChannels() {
-  $("checkOption").hidden = kind === "media";
-  for (const b of $("channels").children) {
-    const id = b.dataset.id;
-    b.hidden = !available(id);
-    b.disabled = !available(id);
-    b.textContent = tr(channelNames.get(id) || "全部");
-    b.title = b.disabled ? tr("当前分类暂不支持") : "";
-    b.setAttribute("aria-pressed", String(id ? selected.has(id) : !selected.size));
-  }
-  flagOptions();
-}
-function defaultChannels() {
-  selected.clear();
-  if (!["film", "media"].includes(kind)) selected.add("official");
-  updateChannels();
-}
-for (const [id, name] of [["", tr("全部")], ...channelNames]) {
-  const b = el("button", tr(name));
-  b.type = "button";
-  b.dataset.id = id;
-  b.onclick = () => {
-    if (!id) selected.clear();
-    else if (!selected.delete(id)) selected.add(id);
-    if (selected.size === [...channelNames.keys()].filter(available).length) selected.clear();
-    updateChannels();
-  };
-  $("channels").append(b);
-}
-function flagOptions() {
+const options = searchOptions(() => kind);
+
+function queryChanged() {
   refreshPin();
   $("q").setCustomValidity("");
-  $("options").classList.toggle(
-    "custom",
-    (["film", "media"].includes(kind)
-      ? selected.size > 0
-      : selected.size !== 1 || !selected.has("official")) ||
-      (kind !== "media" && !$("check").checked) ||
-      !!$("aliases").value.trim(),
-  );
 }
-$("settings").oninput = flagOptions;
+
 function reset() {
   if (current) current.abort();
   $("stop").hidden = true;
@@ -139,9 +78,9 @@ function selectKind(k, systems = false) {
     const value = $("results").hidden ? $("q").value : "";
     reset();
     $("q").value = value;
-    $("aliases").value = "";
     kind = k;
-    defaultChannels();
+    options.refresh();
+    queryChanged();
   }
   for (const b of $("kinds").children) b.setAttribute("aria-pressed", String(b.dataset.id === k));
   $("q").placeholder = tr(kinds[k][1]);
@@ -169,7 +108,7 @@ const dismissSuggestions = attachSuggestions(
   (v) => {
     if (v.kind !== kind) selectKind(v.kind, picks.systems.includes(v.title));
     $("q").value = v.title;
-    flagOptions();
+    queryChanged();
     $("form").requestSubmit();
   },
   (k) => tr(kinds[k][0]),
@@ -191,16 +130,10 @@ document.addEventListener("keydown", (e) => {
 });
 if (matchMedia("(pointer:fine)").matches && !location.hash && location.pathname === "/")
   $("q").focus({ preventScroll: true });
-defaultChannels();
 selectKind(kind, systemPicks);
 $("q").oninput = () => {
-  refreshPin();
-  $("q").setCustomValidity("");
+  queryChanged();
   if (!$("q").value) reset();
-  if (Object.values(suggestedAliases).includes($("aliases").value)) {
-    $("aliases").value = "";
-    flagOptions();
-  }
 };
 $("form").onsubmit = async (ev) => {
   ev.preventDefault();
@@ -219,26 +152,14 @@ $("form").onsubmit = async (ev) => {
   const q = id?.q || raw.normalize("NFKC");
   input.value = direct?.url || q;
   refreshPin();
-  const aliases = $("aliases")
-    .value.split(/[,，]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (
-    !direct &&
-    (!compact(q) ||
-      q.length > 240 ||
-      aliases.length > 5 ||
-      aliases.some((a) => !compact(a) || a.length > 240 || looksLikeLink(a)))
-  ) {
-    settings(true);
-    $("q").setCustomValidity(tr("请使用 240 字以内的关键词，最多 5 个别名。"));
+  if (!direct && (!compact(q) || q.length > 240)) {
+    $("q").setCustomValidity(tr("请输入 240 字以内的关键词。"));
     $("q").reportValidity();
     return;
   }
   syncBookmarks();
-  const requested = channels(),
-    official = requested.includes("official");
-  if (!direct && official && kind === "model" && !modelName(q)) {
+  const { channels, verify } = options.request();
+  if (!direct && channels.includes("official") && kind === "model" && !modelName(q)) {
     $("q").setCustomValidity(tr("请输入模型名或模型仓库地址，例如 Qwen3.5"));
     $("q").reportValidity();
     return;
@@ -246,14 +167,7 @@ $("form").onsubmit = async (ev) => {
   current?.abort();
   const controller = new AbortController();
   current = controller;
-  const request = {
-    q,
-    kind,
-    channels: requested,
-    aliases,
-    verify: kind !== "media" && $("check").checked,
-    async: true,
-  };
+  const request = { q, kind, channels, verify, async: true };
   results?.resetResults();
   if (!direct) reader.learn(kind, q);
   showRelated(direct ? "" : q);
@@ -264,7 +178,6 @@ $("form").onsubmit = async (ev) => {
   $("error").hidden = true;
   $("progress").textContent = tr("搜索中…");
   $("sources").open = false;
-  settings(false);
   try {
     if (direct) {
       const view = await import("./results.js");
@@ -312,15 +225,9 @@ function shortcut(v) {
   btn.onclick = () => {
     const category = v.kind === "linux" ? "software" : v.kind;
     selectKind(category, category === "software" && picks.systems.includes(v.title));
-    defaultChannels();
-    if (v.channel && available(v.channel)) {
-      selected.clear();
-      selected.add(v.channel);
-      updateChannels();
-    }
+    if (v.channel) options.refresh(v.channel);
     $("q").value = v.localized ? titleFor(kind, v.title) : v.title;
-    $("aliases").value = suggestedAliases[v.title] || "";
-    flagOptions();
+    queryChanged();
     $("form").requestSubmit();
     window.scrollTo(0, 0);
   };
@@ -375,11 +282,7 @@ for (const btn of $("softwareKinds").children) {
   };
 }
 function showHome(data) {
-  if (data.catalog_channels && JSON.stringify(data.catalog_channels) !== JSON.stringify(catalogChannels)) {
-    catalogChannels = data.catalog_channels;
-    for (const id of selected) if (!available(id)) selected.delete(id);
-    updateChannels();
-  }
+  options.setCatalog(data.catalog_channels);
   homeData = data;
   if (!$("picks").contains(document.activeElement)) showPicks();
   const hot = (data.trending || []).filter((v) => v.kind === kind).slice(0, 6);
@@ -479,6 +382,7 @@ let searchScroll = 0;
 function route() {
   dismissSuggestions();
   $("interests").close();
+  $("settings").close();
   const share = /^\/(s|u)\//.test(location.pathname);
   if (share && location.hash) {
     $("sharedTopic")?.remove();
@@ -511,7 +415,6 @@ document.addEventListener("languagechange", () => {
   dismissSuggestions();
   for (const b of $("kinds").children) b.querySelector("span").textContent = tr(kinds[b.dataset.id][0]);
   $("q").placeholder = tr(kinds[kind][1]);
-  updateChannels();
   if (homeData) showHome(homeData);
   else showPicks();
   if ($("finder").hidden) openLibrary();
@@ -531,10 +434,8 @@ document.addEventListener("searchsuggestion", ({ detail }) => shortcut(detail).c
 document.addEventListener("findresource", ({ detail }) => {
   reset();
   selectKind(detail.kind);
-  defaultChannels();
-  $("aliases").value = "";
   $("q").value = detail.title.slice(0, 160);
-  flagOptions();
+  queryChanged();
   requestAnimationFrame(() => {
     $("q").select();
     window.scrollTo(0, 0);

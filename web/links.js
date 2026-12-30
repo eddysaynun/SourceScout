@@ -8,6 +8,21 @@ export const externalDrives = {
   mediafire: "MediaFire",
   box: "Box",
 };
+// Film search starts with these drives even before discovery returns.
+export const filmDrives = [
+  "quark",
+  "baidu",
+  "aliyun",
+  "xunlei",
+  "115",
+  "uc",
+  "123",
+  "tianyi",
+  "mobile",
+  "pikpak",
+];
+// MEGA links can be pasted locally but are never indexed.
+export const shares = [...filmDrives, ...Object.keys(externalDrives).filter((id) => id !== "mega")];
 export const mediaSources = { archive: "Internet Archive", commons: "Wikimedia Commons", nasa: "NASA" };
 export const linkProviders = {
   ...externalDrives,

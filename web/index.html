@@ -14,6 +14,7 @@
     <link rel="modulepreload" href="/recommend.js" />
     <link rel="modulepreload" href="/suggest.js" />
     <link rel="modulepreload" href="/navigation.js" />
+    <link rel="modulepreload" href="/search-options.js" />
     <link rel="modulepreload" href="/library-entry.js" />
     <script type="module" src="/app.js"></script>
   </head>
@@ -106,31 +107,50 @@
               type="button"
               id="options"
               class="icon"
-              aria-expanded="false"
+              aria-haspopup="dialog"
               aria-controls="settings"
-              title="搜索选项"
-              aria-label="搜索选项"
+              title="搜索来源"
+              aria-label="搜索来源"
             ></button>
             <button class="submit" type="submit">搜索</button>
           </div>
           <div id="suggestions" role="listbox" aria-label="搜索建议" hidden></div>
         </div>
-        <div id="settings" hidden>
-          <div id="channels" role="group" aria-label="搜索来源，可多选"></div>
-          <label id="checkOption"><input type="checkbox" id="check" checked /> 自动检测</label>
-          <label class="alias"
-            >别名<input id="aliases" placeholder="多个别名用逗号分隔" maxlength="260"
-          /></label>
-          <button id="linkHelp" type="button" aria-controls="linkTypes" aria-expanded="false">
-            支持哪些链接？
-          </button>
+        <button id="sourceSummary" type="button" aria-haspopup="dialog" aria-controls="settings" hidden>
+          <span></span>
+        </button>
+      </form>
+      <dialog id="settings" aria-labelledby="settingsTitle" closedby="any">
+        <div class="dialogHead">
+          <h2 id="settingsTitle" tabindex="-1" autofocus>搜索来源</h2>
+          <button id="closeSettings" class="icon" type="button" aria-label="关闭"></button>
+        </div>
+        <div class="settingsBody">
+          <div id="channels" role="group" aria-label="搜索来源，可多选">
+            <div id="sourceTypes"></div>
+            <div id="driveTools">
+              <h3>网盘</h3>
+              <button id="onlyDrives" type="button">仅选网盘</button>
+            </div>
+            <div id="sourceList"></div>
+          </div>
+          <div class="checkRow">
+            <label id="checkOption">自动检测<input type="checkbox" role="switch" id="check" checked /></label>
+            <button id="linkHelp" type="button" aria-controls="linkTypes" aria-expanded="false">
+              支持哪些链接？
+            </button>
+          </div>
           <div id="linkTypes" hidden>
             <p>粘贴到搜索框即可在本机识别分享链接。收藏到知识库前，链接不会上传。</p>
             <p>Google Drive · OneDrive · Dropbox · MEGA · Box · MediaFire</p>
             <p>YouTube · Vimeo · SoundCloud · Internet Archive · Wikimedia Commons · NASA</p>
           </div>
         </div>
-      </form>
+        <div class="dialogFoot">
+          <button id="resetSettings" type="button">恢复默认</button>
+          <button id="applySettings" type="button" class="submit"></button>
+        </div>
+      </dialog>
       <section id="discover" aria-label="发现资源">
         <div id="fresh" aria-busy="true">
           <strong>新收录</strong>
@@ -196,8 +216,8 @@
               maxlength="100"
             />
           </label>
-          <select id="sourceFilter" aria-label="来源">
-            <option value="">全部来源</option>
+          <select id="sourceFilter" aria-label="结果来源">
+            <option value="">来源</option>
           </select>
           <select id="formatFilter" aria-label="格式">
             <option value="">格式</option>

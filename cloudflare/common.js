@@ -1,4 +1,4 @@
-import { externalDrives, mediaSources, sharedLink } from "../web/links.js";
+import { externalDrives, mediaSources, sharedLink, shares } from "../web/links.js";
 import catalog from "./generated/index.json" with { type: "json" };
 export { catalog };
 export const now = () => Math.floor(Date.now() / 1000);
@@ -7,19 +7,7 @@ export { norm };
 const terms = (q) => [q.q, ...q.aliases].map(norm);
 export const matches = (q, title) => terms(q).some((k) => norm(title).includes(k));
 export const checked = (v) => ["file_match", "bytes", "manifest", "readable"].includes(v.state);
-export const shares = [
-  "quark",
-  "baidu",
-  "aliyun",
-  "xunlei",
-  "115",
-  "uc",
-  "123",
-  "tianyi",
-  "mobile",
-  "pikpak",
-  ...Object.keys(externalDrives).filter((id) => id !== "mega"),
-];
+export { shares };
 export const allowed = ["official", ...shares, ...Object.keys(mediaSources)];
 export const names = new Map(Object.entries(catalog.hosts));
 export function share(raw) {

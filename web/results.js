@@ -10,7 +10,7 @@ import { $, el, icon } from "./ui.js";
 import { bookmark, mark as refreshBookmark } from "./library-entry.js";
 
 // No prefetch or proxying. Links are built only when a visitor opens this
-// section. Keep direct paste URLs, aliases and credentials out of the links.
+// section. Keep direct paste URLs and credentials out of the links.
 const searchSites = {
   film: [
     ["IMDb", "https://www.imdb.com/find/?q="],
@@ -759,8 +759,7 @@ function render() {
       action.textContent = message || stopped ? tr("重试") : tr("调整搜索范围");
       action.onclick = () => {
         if (message || stopped) return $("form").requestSubmit();
-        if ($("settings").hidden) $("options").click();
-        $("channels").querySelector("button:not([hidden])")?.focus();
+        $("options").click();
       };
     }
     $("recovery").replaceChildren(action);
@@ -1048,7 +1047,7 @@ export async function stream(request, controller, response) {
   current = controller;
   const { signal } = controller;
   if (!response.ok) {
-    if (response.status === 400) throw Error("请检查关键词和别名长度。");
+    if (response.status === 400) throw Error("请检查搜索词和来源设置。");
     if (response.status === 429) throw Error("服务繁忙，请稍后再试。");
     if (response.status === 503) throw Error("搜索暂不可用，请稍后重试或更换来源。");
     throw Error("搜索请求失败，请稍后重试。");

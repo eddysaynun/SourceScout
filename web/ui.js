@@ -25,6 +25,7 @@ const paths = {
   bookmark: "M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z",
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
+  check: "M5 12l4 4L19 6",
   edit: "M4 20l4-1L20 7l-3-3L5 16Z M14 7l3 3",
   share: "M12 15V3m-5 5 5-5 5 5M5 11H3v10h18V11h-2",
   folder: "M3 5h7l2 3h9v12H3Z",

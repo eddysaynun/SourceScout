@@ -12,6 +12,7 @@ import { ranked } from "./relevance.js";
 import worker from "./worker.js";
 import { suggest, titleFor } from "../web/suggest.js";
 import { sharedLink } from "../web/links.js";
+import { availableSources, normalizeSources } from "../web/search-options.js";
 import { interests, profile, recommend, related, tagsFor } from "../web/recommend.js";
 import { picks } from "../web/picks.js";
 import { editionLanguages } from "../web/languages.js";
@@ -20,6 +21,21 @@ import en from "../web/en.js";
 
 const query = (kind, q, channels = ["official"]) => ({ kind, q, channels, aliases: [], verify: false });
 const dbTest = (name, fn) => test(name, { skip: !sqlite }, (t) => fn(t, database()));
+
+test("source choices are scoped to the category and survive catalog changes", () => {
+  const catalog = { film: ["baidu", "quark", "baidu", "nasa", "mega"], book: ["gdrive", "baidu"] };
+  const film = availableSources("film", catalog);
+  const book = availableSources("book", catalog);
+  assert.deepEqual(film, ["official", "quark", "baidu"]);
+  assert.deepEqual(book, ["official", "baidu", "gdrive"]);
+  assert.deepEqual(availableSources("model", catalog), ["official"]);
+  assert.deepEqual(availableSources("media", catalog), ["archive", "commons", "nasa"]);
+  assert.deepEqual(normalizeSources("film", film, film), []);
+  assert.deepEqual(normalizeSources("book", [], book), []);
+  assert.deepEqual(normalizeSources("book", ["baidu", "quark"], book), ["baidu"]);
+  assert.deepEqual(normalizeSources("book", ["quark"], book), ["official"]);
+  assert.deepEqual(normalizeSources("film", ["gdrive"], film), []);
+});
 
 test("drive and media paste preserves local access, excludes share secrets from public ingestion", () => {
   for (const [type, url] of [

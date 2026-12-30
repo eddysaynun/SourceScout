@@ -7,7 +7,7 @@ import { getJob, realtime, saveResources } from "./feeds.js";
 import { schedule, usage } from "./scheduler.js";
 import { ranked } from "./relevance.js";
 import { media } from "./media.js";
-import { mediaSources, externalDrives } from "../web/links.js";
+import { mediaSources, filmDrives } from "../web/links.js";
 import { official } from "./providers.js";
 
 // Low-volume traffic can rank public suggestions immediately, without
@@ -26,11 +26,7 @@ async function catalogChannels(db) {
   return Object.fromEntries(
     Object.keys(catalog.index).map((kind) => {
       if (kind === "media") return [kind, Object.keys(mediaSources)];
-      const types = new Set(
-        kind === "film"
-          ? shares.filter((id) => !Object.hasOwn(externalDrives, id))
-          : catalog.channels[kind] || [],
-      );
+      const types = new Set(kind === "film" ? filmDrives : catalog.channels[kind] || []);
       for (const [section, feed] of catalog.feeds) {
         if (section !== kind) continue;
         for (const id of Object.keys(coverage[feed] || {})) {

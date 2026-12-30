@@ -7,6 +7,7 @@
 ## 搜索与发现
 
 - 支持[中文](https://sourcescout.heyedwardchen.com/?lang=zh)和[英文](https://sourcescout.heyedwardchen.com/?lang=en)。按 `/` 或 `⌘/Ctrl + K` 聚焦搜索框。输入标题、作者、ISBN、DOI、arXiv 编号或支持的仓库地址。输入法拼写期间暂停补全，纠错建议由你选择是否采用。
+- 点搜索框里的筛选按钮，可以只搜网盘，也可以同时选中官网与指定网盘。选好后直接搜索。当前页面按分类保留来源选择，点搜索框下的筛选摘要可以再次调整。
 - 在结果里按规格、来源、检测状态和文件名筛选。跨次搜索选择资源，最多并排比较四条，也可以一次收藏多条。选择清单在当前页面内保留。
 - 在推荐区选择感兴趣的主题，或关闭根据本次搜索调整推荐。常用搜索需主动保存。影视推荐只展示片名。
 - 支持 Google Drive、OneDrive、Dropbox、MEGA、Box、MediaFire 等分享链接。浏览器会在本机识别支持的地址。多媒体搜索查询 Internet Archive、Wikimedia Commons 和 NASA，另提供前往 YouTube、Vimeo、SoundCloud 等原站搜索的入口。

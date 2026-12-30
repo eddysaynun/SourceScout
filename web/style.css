@@ -120,7 +120,6 @@ nav,
 .submit,
 #kinds,
 #kinds button,
-#settings,
 label,
 .summary,
 .tools,
@@ -361,23 +360,12 @@ textarea::placeholder {
   color: var(--placeholder);
   opacity: 1;
 }
-#options {
-  position: relative;
-}
-#options[aria-expanded="true"],
 #options.custom {
   color: var(--blue);
   background: var(--tint);
 }
-#options.custom:after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  background: var(--blue);
-  height: 6px;
-  width: 6px;
-  border-radius: 50%;
+#options:focus-visible {
+  outline-offset: -2px;
 }
 .submit {
   font-weight: 600;
@@ -394,42 +382,201 @@ textarea::placeholder {
   background: #005bbf;
   color: white;
 }
-#settings {
-  flex-wrap: wrap;
-  gap: 16px 22px;
-  color: var(--copy);
-  margin: 15px 0;
-  padding: 14px 18px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-}
-#channels {
-  width: 100%;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+#sourceSummary {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
-}
-#channels button {
-  font-size: 0.8125rem;
-  padding: 7px 0;
-  border-radius: 8px;
-  white-space: nowrap;
-}
-#channels button:hover {
-  background: var(--bg);
-}
-#channels button[aria-pressed="true"] {
-  background: var(--tint);
+  max-width: 100%;
+  padding: 6px 12px;
+  margin: 6px 0 -6px auto;
   color: var(--blue);
+  font-size: 0.8125rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+  border-radius: 20px;
+}
+#sourceSummary:hover {
+  background: var(--tint);
+}
+#settings[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 0.9375rem;
+}
+#settings .dialogHead,
+#settings .dialogFoot {
+  flex: none;
+}
+#settingsTitle {
+  outline: none;
+}
+.settingsBody {
+  min-height: min(72px, 25dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-block: 6px;
+}
+.settingsBody button:focus-visible {
+  outline-offset: -3px;
+}
+#sourceTypes,
+#sourceList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: 8px;
+}
+#channels [data-id] {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  min-height: 44px;
+  text-align: start;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--bg-2);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+#channels [data-id] svg {
+  border: 1.5px solid var(--soft);
+  stroke-width: 3;
+  border-radius: 5px;
+}
+#channels [aria-pressed="false"] path {
+  visibility: hidden;
+}
+#channels [aria-pressed="true"] {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--tint));
+  background: var(--tint);
   font-weight: 600;
 }
-#channels button:disabled {
+#channels [aria-pressed="true"] svg {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  stroke: white;
+}
+@media (hover: hover) {
+  #channels [data-id]:hover {
+    border-color: var(--blue);
+  }
+}
+#driveTools,
+.checkRow,
+#linkHelp {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+#driveTools {
+  margin: 8px 0 2px;
+}
+#driveTools h3 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  margin: 0;
+}
+#onlyDrives,
+#linkHelp {
+  color: var(--blue);
+  font-size: 0.8125rem;
+  min-height: 36px;
+}
+#linkHelp[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+#linkHelp {
+  gap: 3px;
+}
+.checkRow {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 8px;
+  gap: 0 12px;
+}
+#checkOption {
+  gap: 10px;
+  font-size: 0.875rem;
+}
+#check {
+  appearance: none;
+  flex: none;
+  width: 38px;
+  height: 24px;
+  background: var(--soft);
+  border-radius: 14px;
+  padding: 3px;
+}
+#check:checked {
+  background: var(--accent-fill);
+}
+#check::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 0.16s;
+}
+#check:checked::before {
+  transform: translateX(14px);
+}
+#settings .dialogFoot {
+  margin-top: 0;
+  padding-top: 12px;
+  flex-wrap: wrap;
+}
+#resetSettings {
+  color: var(--blue);
+  font-size: 0.875rem;
+}
+#resetSettings:disabled {
   color: var(--soft);
-  text-decoration: line-through;
   cursor: default;
+}
+#applySettings {
+  min-width: min(55%, 220px);
+  height: auto;
+  min-height: 44px;
+  padding: 8px 20px;
+  border-radius: 24px;
+  white-space: normal;
+}
+@media (max-height: 640px) {
+  #settings[open] {
+    padding-top: 8px;
+    gap: 4px;
+  }
+  .settingsBody {
+    padding-block: 0;
+  }
+  #driveTools {
+    margin: 0;
+  }
+  #sourceList {
+    row-gap: 4px;
+  }
+  .checkRow {
+    margin-top: 8px;
+    padding-top: 0;
+  }
+}
+@media (forced-colors: active) {
+  #channels [aria-pressed="true"] svg {
+    stroke: ButtonText;
+  }
+  #check {
+    appearance: auto;
+  }
+  #check::before {
+    content: none;
+  }
 }
 label {
   cursor: pointer;
@@ -440,17 +587,6 @@ input[type="checkbox"] {
   height: 16px;
   cursor: pointer;
   margin: 0;
-}
-.alias {
-  flex: auto;
-}
-.alias input {
-  flex: 1;
-  color: var(--ink);
-  background: var(--bg);
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
 }
 .active .hero {
   display: none;
@@ -831,8 +967,9 @@ article {
   #language {
     font-size: 0.875rem;
   }
-  .alias input {
-    font-size: 1rem;
+  #sourceSummary,
+  #checkOption,
+  #onlyDrives {
     min-height: 44px;
   }
 }
@@ -870,20 +1007,6 @@ article {
   }
   #q {
     font-size: 1rem;
-  }
-  #channels {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px 2px;
-  }
-  #channels button {
-    font-size: 0.8125rem;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  #settings {
-    padding: 12px;
-    gap: 12px;
-    font-size: 0.8125rem;
   }
   #filters select,
   #filters #sizeFilter,
@@ -928,9 +1051,6 @@ article {
   }
 }
 @media (max-width: 380px) {
-  #channels {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   #lens {
     display: none;
   }
@@ -1281,9 +1401,6 @@ article {
   #picks button {
     font-size: 0.875rem;
     gap: 7px;
-  }
-  #channels {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   #kinds button {
     font-size: 0.6875rem;
@@ -1915,8 +2032,7 @@ html:has(.selecting:not([hidden])) {
       #refine,
       #filters select,
       #related button,
-      .checkOne,
-      #channels button
+      .checkOne
     ),
   .boardTitle button,
   #interestTags button,
@@ -2007,9 +2123,6 @@ html:has(.selecting:not([hidden])) {
   }
   #finder .identity .title {
     min-width: 0;
-  }
-  #finder #channels button {
-    text-wrap: balance;
   }
   #kinds {
     row-gap: 6px;
@@ -2451,15 +2564,10 @@ header .icon,
   }
 }
 
-#linkHelp,
 #elsewhere,
 #linkTypes {
   font-size: 0.8125rem;
   color: var(--soft);
-}
-#linkHelp {
-  padding: 0;
-  color: var(--blue);
 }
 #linkTypes {
   width: 100%;
