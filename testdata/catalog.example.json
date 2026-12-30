@@ -1,0 +1,42 @@
+{
+  "entry": "demo+",
+  "title": ["专题检索", "Collection search"],
+  "accept": ["确认并进入", "Confirm and enter"],
+  "video": ["视频作品", "Videos"],
+  "ratings": { "minimum": 12, "decision": "PG", "decisionId": "2" },
+  "sources": {
+    "works": { "name": "Works", "url": "https://works.example/works" },
+    "release": { "name": "Releases", "url": "https://releases.example/detail/" },
+    "studio": { "name": "Studio", "url": "https://studio.example" },
+    "books": { "name": "Comics", "url": "https://comics.example" },
+    "feed": { "name": "Feed", "url": "https://feed.example" }
+  },
+  "filters": {
+    "video": { "type": "Q11424", "filter": "P136=Q157443" },
+    "film": { "type": "Q11424", "filter": "P2629=Q10001", "rating": "PG" },
+    "game": { "type": "Q7889", "filter": "P908=Q10002", "rating": "PEGI 12" }
+  },
+  "subjects": {
+    "image": { "category": "Illustrations", "topics": ["illustration", "art"] },
+    "photo": { "category": "Photography", "topics": ["photography", "portraits"] }
+  },
+  "sites": {
+    "video": [
+      { "source": "Films", "url": "https://films.example/search?q={q}" },
+      { "source": "Movies", "url": "https://movies.example/search?q={q}" }
+    ],
+    "doujin": [
+      { "source": "Books", "url": "https://books.example/comics?q={q}" },
+      { "source": "Creators", "url": "https://creators.example/search/{q}" },
+      { "source": "Press", "url": "https://press.example/search/{q}" }
+    ],
+    "image": [
+      { "source": "Books", "url": "https://books.example/gallery?type=image&q={q}" },
+      { "source": "Artwork", "url": "https://art.example/search/{q}" }
+    ],
+    "photo": [
+      { "source": "Books", "url": "https://books.example/gallery?type=photo&q={q}" },
+      { "source": "Films", "url": "https://films.example/search?q={q}" }
+    ]
+  }
+}

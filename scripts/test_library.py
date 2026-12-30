@@ -18,6 +18,8 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+CATALOG = json.loads((ROOT / "testdata/catalog.example.json").read_text())
+ENTRY = CATALOG["entry"]
 WRANGLER = str(ROOT / "node_modules/.bin/wrangler")
 
 
@@ -120,6 +122,7 @@ def start_worker(cleanup):
         f"SUPABASE_URL=http://127.0.0.1:{server.server_port}\n"
         "SUPABASE_PUBLISHABLE_KEY=sb_publishable_fixture\n"
         "SUPABASE_PROVIDERS=email,github,google\n"
+        f"CATALOG_PROFILE='{json.dumps(CATALOG, ensure_ascii=False)}'\n"
     )
     options = ["--local", "--persist-to", tmp.name]
     env = dict(os.environ, WRANGLER_SEND_METRICS="false")
@@ -191,7 +194,7 @@ def register(page, name):
     expect(page.locator("#account")).to_have_text(name[0])
 
 
-class LibraryTest(unittest.TestCase):
+class WorkerBrowserCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.base = start_worker(cls.addClassCleanup)
@@ -210,6 +213,8 @@ class LibraryTest(unittest.TestCase):
         page.goto(self.base + "/" + route.lstrip("/"))
         return page
 
+
+class LibraryTest(WorkerBrowserCase):
     def test_publish_clone_and_revoke(self):
         p = self.visit("#library")
         p.click("#account")
@@ -607,6 +612,286 @@ class LibraryTest(unittest.TestCase):
         second.get_by_role("button", name="退出登录", exact=True).click()
         expect(p.locator(".shelfEmpty")).to_be_visible()
         expect(p.locator("#workspace")).not_to_contain_text("可同时保存")
+
+
+class RestrictedTest(WorkerBrowserCase):
+    def test_specialized_categories_links_copy_and_drive_filter(self):
+        p = self.visit("#demo+", width=320)
+        p.locator(".restricted .btn.primary").click()
+        register(p, "小秋")
+        p.get_by_role("button", name=CATALOG["accept"][0]).click()
+        field = p.locator(".restricted .bar input")
+        expect(field).to_be_visible()
+        submissions = []
+        digest = "01ab" * 10
+        p.evaluate("""() => {
+            window.copied = [];
+            Object.defineProperty(navigator, 'clipboard', {value: {writeText: async s => {
+                if (window.copied.length) throw Error("Permission denied");
+                window.copied.push(s);
+            }}});
+        }""")
+
+        def search(route):
+            data = route.request.post_data_json
+            submissions.append((data["kind"], data["q"]))
+            item = {"title": "Test album", "author": "Creator", "links": [
+                {"source": "Catalog", "url": "https://example.org/work"}
+            ]}
+            sites = []
+            if data["kind"] == "drive":
+                item["links"] = [
+                    {"source": "A", "url": "https://pan.quark.cn/s/album", "drive": "quark"},
+                    {"source": "B", "url": "https://pan.baidu.com/s/album", "drive": "baidu"},
+                ]
+            elif data["kind"] == "magnet":
+                item.update({"infoHash": digest, "size": "1.2 GiB"})
+            else:
+                sites.append({"source": "Other", "url": "https://example.org/search?q=Test"})
+            route.fulfill(json={"items": [item], "sites": sites, "unavailable": [], "failed": False})
+
+        p.route("**/api/restricted/search", search)
+        results = p.locator(".restrictedList")
+        options = p.locator(".restrictedKinds")
+        for i, kind in enumerate(["image", "photo", "doujin", "magnet", "drive"]):
+            options.locator(f'[data-kind="{kind}"]').click()
+            expect(results.locator("article")).to_have_count(0)
+            expect(p.locator(".restrictedSites a")).to_have_count(0)
+            self.assertEqual(len(submissions), i)
+            if kind not in ("magnet", "drive"):
+                field.fill("Test")
+            expect(field).to_have_value("Test")
+            field.press("Enter")
+            expect(results.locator("h2")).to_have_text("Test album")
+            self.assertEqual(submissions[-1], (kind, "Test"))
+            expect(p.locator(".restricted img, .restricted video, .restricted iframe, .restricted audio")).to_have_count(0)
+            self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            if kind == "magnet":
+                expect(results).to_contain_text("1.2 GiB")
+                expect(results.locator('a[href^="magnet:"]')).to_have_count(0)
+                self.assertEqual(p.evaluate("window.copied"), [])
+                results.get_by_role("button", name="复制磁力链接").click()
+                expect(results).to_contain_text("链接已复制")
+                value = "magnet:?xt=urn:btih:" + digest
+                self.assertEqual(p.evaluate("window.copied"), [value])
+                results.get_by_role("button", name="链接已复制").click()
+                expect(results.locator("input[readonly]")).to_have_value(value)
+            elif kind == "drive":
+                expect(results.locator("a")).to_have_count(2)
+                p.get_by_label("筛选网盘").select_option("quark")
+                expect(results.locator("a")).to_have_text("夸克网盘")
+                p.click("#language")
+                expect(p.get_by_label("Filter by drive")).to_have_value("quark")
+                expect(results.locator("a")).to_have_text("Quark")
+                p.get_by_label("Filter by drive").select_option("")
+                expect(results.locator("a")).to_have_count(2)
+                self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            else:
+                expect(p.locator(".restrictedStatus")).to_have_text("1 条")
+                expect(p.locator(".restrictedSites a")).to_have_attribute("rel", "noopener noreferrer nofollow")
+                expect(results.locator("small")).to_have_text("Creator")
+        self.assertEqual(len(submissions), 5)
+        self.assertFalse(p.evaluate("""performance.getEntriesByType('resource').some(r =>
+            ['example.org', 'pan.baidu.com', 'pan.quark.cn'].includes(new URL(r.name).hostname))"""))
+        storage = p.evaluate("JSON.stringify([localStorage, sessionStorage, history.state])")
+        for text in [digest, "Test album", "pan.quark.cn"]:
+            self.assertNotIn(text, storage)
+        p.get_by_role("button", name="Exit", exact=True).click()
+        expect(p.locator(".restricted")).to_have_count(0)
+
+    def test_login_after_leaving_and_partial_source_failures(self):
+        p = self.visit("#demo+", 360)
+        p.get_by_role("button", name="返回搜索", exact=True).click()
+        expect(p.locator("#q")).to_be_visible()
+        p.click("#account")
+        register(p, "小林")
+        expect(p.locator("#editor")).to_be_hidden()
+        expect(p.locator(".restricted")).to_have_count(0)
+        expect(p.locator("body")).not_to_contain_text(CATALOG["title"][0])
+        for route in ["#demo", "#demo+/game", "#search"]:
+            p.goto(self.base + "/" + route)
+            expect(p.locator("#q")).to_be_visible()
+            expect(p.locator(".restricted")).to_have_count(0)
+
+        p.goto(self.base + "/#demo+")
+        p.get_by_role("button", name=CATALOG["accept"][0]).click()
+        p.locator(".restrictedKinds [data-kind=game]").click()
+        field = p.locator(".restricted input")
+
+        def search(route):
+            items = [] if route.request.post_data_json["q"] == "offline" else [
+                {"title": "Demo Game", "links": [
+                    {"source": "PEGI", "rating": "PEGI 12", "url": "https://pegi.info/search-pegi"}
+                ]}
+            ]
+            route.fulfill(json={
+                "items": items, "failed": not items,
+                "unavailable": [{"source": "Catalog", "url": "https://example.org/catalog", "error": "超时"}],
+            })
+
+        p.route("**/api/restricted/search", search)
+        field.fill("game")
+        field.press("Enter")
+        expect(p.locator(".restrictedList a")).to_have_text("PEGI 12")
+        expect(p.locator(".restrictedStatus a")).to_have_attribute("href", "https://example.org/catalog")
+        expect(p.locator(".restrictedStatus a")).to_have_attribute("rel", "noopener noreferrer nofollow")
+        field.fill("offline")
+        field.press("Enter")
+        expect(p.locator(".restrictedStatus")).to_contain_text("所有来源查询失败")
+        expect(p.locator(".restrictedList article")).to_have_count(0)
+        expect(p.locator(".restrictedStatus a")).to_be_visible()
+        self.assertTrue(p.evaluate("document.body.scrollWidth <= innerWidth"))
+
+    def test_provider_return_does_not_auto_confirm_and_exit_cancels_search(self):
+        p = self.visit("#demo+", 375)
+        p.emulate_media(color_scheme="dark")
+        gate = p.locator(".restricted .btn.primary")
+        field = p.locator(".restricted input")
+        p.route("https://avatars.githubusercontent.com/**", lambda r: r.fulfill(path=ROOT / "web/google-g.png"))
+        gate.click()
+        p.get_by_role("button", name="GitHub 登录").click()
+        expect(p.locator("#account")).to_have_text("云")
+        p.wait_for_url("**/#demo+")
+        expect(gate).to_have_text(CATALOG["accept"][0])
+        expect(field).to_have_count(0)
+        p.clock.install()
+        gate.click()
+        field.fill("expires")
+        p.clock.fast_forward(1801000)
+        expect(field).to_have_count(0)
+        expect(gate).to_be_visible()
+        gate.click()
+        expect(field).to_have_value("")
+        blocked = []
+        p.route("**/api/restricted/search", lambda r: blocked.append(r))
+        field.fill("pending")
+        with p.expect_request("**/api/restricted/search"):
+            field.press("Enter")
+        expect(p.locator(".restrictedStatus")).to_have_text("搜索中…")
+        field.fill("replacement")
+        expect(p.locator(".restricted .submit")).to_have_text("搜索")
+        blocked[0].fulfill(json={
+            "items": [{"title": "Stale result", "links": []}], "unavailable": [], "failed": False,
+        })
+        expect(field).to_have_value("replacement")
+        expect(p.locator(".restrictedList article")).to_have_count(0)
+        with p.expect_request("**/api/restricted/search"):
+            field.press("Enter")
+        expect(p.locator(".restrictedStatus")).to_have_text("搜索中…")
+        p.get_by_role("button", name="退出", exact=True).click()
+        expect(p.locator("#q")).to_be_visible()
+        self.assertEqual(len(blocked), 2)
+        blocked[1].fulfill(json={
+            "items": [{"title": "Late result", "links": []}], "unavailable": [], "failed": False,
+        })
+        expect(p.locator("body")).not_to_contain_text("Late result")
+        p.goto(self.base + "/#demo+")
+        expect(gate).to_be_visible()
+        expect(field).to_have_count(0)
+
+    def test_restricted_page_is_opt_in_only_and_scoped_to_one_visit(self):
+        p = self.visit(width=320)
+        requests = []
+        p.on("request", lambda req: requests.append(req) if req.method == "POST" else None)
+        p.click("#account")
+        register(p, "小禾")
+        expect(p.locator("#editor")).to_be_hidden()
+        expect(p.locator("#kinds button")).to_have_count(6)
+        expect(p.locator("body")).not_to_contain_text(CATALOG["title"][0])
+        self.assertFalse(p.evaluate("""performance.getEntriesByType("resource")
+            .some(r => r.name.includes("restricted.js"))"""))
+        self.assertFalse(any("/restricted/" in req.url for req in requests))
+
+        p.fill("#q", "普通搜索")
+        p.goto(self.base + "/#demo+")
+        enter = p.locator(".restricted .btn.primary")
+        expect(enter).to_have_text(CATALOG["accept"][0])
+        expect(p.locator(".restricted input")).to_have_count(0)
+        self.assertEqual(
+            [urlsplit(req.url).path for req in requests if "/restricted/" in req.url],
+            ["/api/restricted/open"],
+        )
+        enter.click()
+        field = p.locator(".restricted input")
+        expect(field).to_have_value("")
+        expect(p.locator(".restrictedKinds button")).to_have_count(9)
+        expect(p.locator("#finder")).to_be_hidden()
+        self.assertTrue(requests[-1].url.endswith("/api/restricted/confirm"))
+        self.assertEqual(requests[-1].post_data_json, {"entry": ENTRY, "confirmed": True})
+        requests.clear()
+        p.route("**/api/restricted/search", lambda r: r.fulfill(json={
+            "items": [{"title": "Private result", "code": "DEMO-001", "year": "2020",
+                       "links": [{"url": "https://example.org/work", "source": "Catalog"}]}],
+            "unavailable": [], "failed": False,
+        }))
+        field.fill("https://example.org/share?pwd=hidden")
+        field.press("Enter")
+        self.assertFalse(requests)
+        field.fill("Private query")
+        field.press("Enter")
+        expect(p.locator(".restrictedList h2")).to_have_text("Private result")
+        expect(p.locator(".restrictedList a")).to_have_attribute("rel", "noopener noreferrer nofollow")
+        expect(p.locator(".restrictedList img, .restrictedList .bookmark")).to_have_count(0)
+        self.assertEqual([urlsplit(r.url).path for r in requests], ["/api/restricted/search"])
+        body = requests[0].post_data_json
+        self.assertEqual(body["kind"], "video")
+        self.assertEqual(body["q"], "Private query")
+        self.assertTrue(requests[0].headers["x-account"])
+        self.assertNotIn("Private", p.url)
+        self.assertNotIn("Private", p.title())
+        storage = p.evaluate("JSON.stringify([localStorage, sessionStorage, history.state])")
+        for private in ["Private", "DEMO-001", body["grant"]["signature"]]:
+            self.assertNotIn(private, storage)
+        p.click("#language")
+        expect(p.locator(".restrictedList h2")).to_have_text("Private result")
+        expect(p.locator(".restrictedStatus")).to_have_text("1 result")
+        self.assertTrue(p.evaluate("document.body.scrollWidth <= innerWidth"))
+        field.fill("different query")
+        expect(p.locator(".restrictedList article")).to_have_count(0)
+        self.assertEqual(len(requests), 1)
+        p.locator(".restrictedKinds [data-kind=game]").click()
+        expect(field).to_have_value("")
+        expect(p.locator(".restrictedList article")).to_have_count(0)
+        field.fill("unsent text")
+        p.click("a[href='#library']")
+        expect(p.locator(".restricted")).to_have_count(0)
+        p.go_back()
+        expect(enter).to_be_visible()
+        expect(field).to_have_count(0)
+        expect(p.locator("#q")).to_have_value("普通搜索")
+        enter.click()
+        expect(field).to_have_value("")
+        p.reload()
+        expect(enter).to_be_visible()
+        p.get_by_role("button", name="Back to Search").click()
+        expect(p.locator("#q")).to_have_value("")
+        expect(p.locator("body")).not_to_contain_text("Private result")
+        expect(p.locator(".restricted")).to_have_count(0)
+
+    def test_hidden_page_guest_login_expiry_and_logout(self):
+        p = self.visit("#demo+")
+        gate = p.locator(".restricted .btn.primary")
+        field = p.locator(".restricted input")
+        expect(gate).to_have_text("登录或注册")
+        expect(field).to_have_count(0)
+        gate.click()
+        register(p, "星河")
+        expect(gate).to_have_text(CATALOG["accept"][0])
+        expect(field).to_have_count(0)
+        gate.click()
+        p.route("**/api/restricted/search", lambda r: r.fulfill(status=403, json={"error": "Expired"}))
+        field.fill("sample")
+        field.press("Enter")
+        expect(gate).to_have_text(CATALOG["accept"][0])
+        expect(field).to_have_count(0)
+        gate.click()
+        expect(field).to_have_value("")
+        field.fill("unsent")
+        p.click("#account")
+        p.get_by_role("button", name="退出登录", exact=True).click()
+        expect(gate).to_have_text("登录或注册")
+        expect(field).to_have_count(0)
+        expect(p.locator("#finder")).to_be_hidden()
 
 
 if __name__ == "__main__":

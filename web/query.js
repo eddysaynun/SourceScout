@@ -1,3 +1,6 @@
+// Only short catalog aliases are eligible. Never submit arbitrary URL fragments.
+export const catalogEntry = /^[a-zA-Z0-9_-]{1,32}\+$/;
+
 // Shared by the browser and the Worker. Query expansion only uses reviewed
 // equivalents in the same category. Related works belong in discovery instead.
 export const repo = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;

@@ -3,9 +3,10 @@ import { $, el, icon } from "./ui.js";
 
 export let user = null;
 let session;
-export async function request(path, body, account) {
+export async function request(path, body, account, signal) {
   let response;
   try {
+    const timeout = AbortSignal.timeout(15000);
     response = await fetch("/api/" + path, {
       method: body ? "POST" : "GET",
       headers: {
@@ -14,7 +15,7 @@ export async function request(path, body, account) {
       },
       body: body && JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(15000),
+      signal: signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch {
     throw Error(tr("暂时无法连接，请检查网络后重试。"));
@@ -25,7 +26,11 @@ export async function request(path, body, account) {
     setUser(null);
     toast(tr("登录已过期，请重新登录。"));
   }
-  if (!response.ok || data === null) throw Error(tr(data?.error) || tr("服务暂时不可用，请稍后重试。"));
+  if (!response.ok || data === null) {
+    const error = Error(tr(data?.error) || tr("服务暂时不可用，请稍后重试。"));
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -218,6 +223,18 @@ export async function openLibrary() {
     if (location.href === path) await lib.renderPage();
   } catch {
     if (location.href === path) root.replaceChildren(el("p", tr("加载失败，请刷新重试。")));
+  }
+}
+
+export async function openRestricted(signal) {
+  const root = $("workspace");
+  root.replaceChildren(el("p", tr("正在打开…"), "loading"));
+  document.title = "SourceScout";
+  try {
+    const [view] = await Promise.all([import("./restricted.js"), loadStyles(), getSession()]);
+    if (!signal.aborted) view.mount(root, signal);
+  } catch {
+    if (!signal.aborted) root.replaceChildren(el("p", tr("加载失败，请刷新重试。")));
   }
 }
 

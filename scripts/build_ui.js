@@ -16,6 +16,7 @@ const features = {
   app: ["app", "i18n", "ui", "query", "links", "picks", "suggest", "library-entry"],
   account: ["account", "forms", "avatar"],
   library: ["library"],
+  restricted: ["restricted"],
   results: ["results"],
   compare: ["compare"],
 };

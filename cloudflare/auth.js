@@ -65,6 +65,45 @@ export async function currentUser(req, db, config) {
       .first()) || null
   );
 }
+
+// A short-lived proof of a separate, explicit action in this login session.
+// The random session cookie stays HttpOnly. Only the proof goes to the page.
+const grantLifetime = 30 * 60;
+const grantText = (profile, expires) =>
+  new TextEncoder().encode(JSON.stringify(["sourcescout:catalog", profile.entry, profile.accept, expires]));
+function grantKey(req) {
+  const token = sessionToken(req);
+  if (!token) throw Error("Missing session");
+  return crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(token),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+export async function confirmCatalog(req, profile) {
+  const expires = now() + grantLifetime;
+  const signature = await crypto.subtle.sign("HMAC", await grantKey(req), grantText(profile, expires));
+  return { grant: { expires, signature: hex(signature) }, lifetime: grantLifetime };
+}
+
+export async function confirmedCatalog(req, profile, grant) {
+  const { expires, signature } = grant || {};
+  const time = now();
+  if (
+    !Number.isSafeInteger(expires) ||
+    expires <= time ||
+    expires > time + grantLifetime ||
+    typeof signature !== "string" ||
+    !/^[0-9a-f]{64}$/.test(signature)
+  )
+    return false;
+  const bytes = Uint8Array.from(signature.match(/../g), (s) => parseInt(s, 16));
+  return crypto.subtle.verify("HMAC", await grantKey(req), bytes, grantText(profile, expires));
+}
+
 const validName = (s) => typeof s === "string" && /^[\p{L}\p{N}_ -]{2,32}$/u.test(s.trim());
 function displayName(profile) {
   const meta = profile.user_metadata || {};

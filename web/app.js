@@ -2,12 +2,12 @@ import { english, t as tr } from "./i18n.js";
 import { navigation } from "./navigation.js";
 import { sharedLink, looksLikeLink } from "./links.js";
 import { searchOptions } from "./search-options.js";
-import { identifier, modelName, compact } from "./query.js";
+import { identifier, modelName, compact, catalogEntry } from "./query.js";
 import { profile, interests, recommend, related } from "./recommend.js";
 import { attachSuggestions, titleFor } from "./suggest.js";
 import { picks, channelNames } from "./picks.js";
 import { $, el, icon } from "./ui.js";
-import { toast, openLibrary, syncBookmarks, initAccount } from "./library-entry.js";
+import { toast, openLibrary, openRestricted, syncBookmarks, initAccount } from "./library-entry.js";
 
 const kinds = {
   film: ["影视", "输入电影或剧集名称"],
@@ -379,7 +379,11 @@ $("fresh").querySelector("strong").prepend(icon("pass", 16));
 $("discover").querySelectorAll("h2")[1].prepend(icon("rising", 20));
 $("discover").querySelector(".boards").hidden = false;
 let searchScroll = 0;
+let restrictedVisit;
+window.addEventListener("pagehide", () => restrictedVisit?.abort());
 function route() {
+  restrictedVisit?.abort();
+  restrictedVisit = null;
   dismissSuggestions();
   $("interests").close();
   $("settings").close();
@@ -391,9 +395,10 @@ function route() {
   const section = location.hash.slice(1).split("/")[0] || (share ? "topic" : "search");
   const library = section === "library";
   const publicPage = section === "topics" || section === "topic" || section === "shelf";
-  const search = !library && !publicPage;
+  const restricted = catalogEntry.test(location.hash.slice(1));
+  const search = !library && !publicPage && !restricted;
   for (const a of document.querySelectorAll(".pages a")) {
-    if (a.hash === (search ? "#search" : library ? "#library" : "#topics"))
+    if (!restricted && a.hash === (search ? "#search" : library ? "#library" : "#topics"))
       a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
@@ -402,7 +407,10 @@ function route() {
   $("workspace").hidden = search;
   if (!search) {
     window.scrollTo(0, 0);
-    openLibrary();
+    if (restricted) {
+      restrictedVisit = new AbortController();
+      openRestricted(restrictedVisit.signal);
+    } else openLibrary();
     return;
   }
   $("workspace").replaceChildren();
@@ -417,8 +425,8 @@ document.addEventListener("languagechange", () => {
   $("q").placeholder = tr(kinds[kind][1]);
   if (homeData) showHome(homeData);
   else showPicks();
-  if ($("finder").hidden) openLibrary();
-  else document.title = tr("SourceScout · 资源搜索");
+  if (!$("finder").hidden) document.title = tr("SourceScout · 资源搜索");
+  else if (!restrictedVisit) openLibrary();
   if (!$("results").hidden) showRelated(sharedLink($("q").value) ? "" : $("q").value);
 });
 window.addEventListener("hashchange", route);

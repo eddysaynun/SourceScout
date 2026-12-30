@@ -93,6 +93,10 @@ async function parseQuery(req, manual) {
   const kind = input.kind === "linux" ? "software" : input.kind;
   if (
     typeof kind !== "string" ||
+    // A restricted request must never be logged as a regular film or book query.
+    Object.hasOwn(input, "grant") ||
+    Object.hasOwn(input, "confirmed") ||
+    Object.hasOwn(input, "entry") ||
     input.include_known ||
     !Object.hasOwn(catalog.index, kind) ||
     typeof q !== "string" ||

@@ -1,0 +1,233 @@
+// Only called after the session and access checks. No shared index, heat, cache,
+// verification queue or public-search fallback. Keep upstream payloads private.
+import { identity, norm } from "./common.js";
+import { addCatalogs, plain, read, text, year } from "./restricted-catalogs.js";
+import { searchTerm } from "../web/restricted-query.js";
+
+const nz = "https://www.classificationoffice.govt.nz/find-a-rating/?";
+const pegi = "https://pegi.info/search-pegi?";
+const kodansha = "https://kodansha.us";
+const wikidata = "https://www.wikidata.org";
+
+function dvdCode(value) {
+  // Treat a zero-padded content ID as a reference to the same DVD code.
+  const match = value.match(/^([a-z]{2,12})[\s_‐‑–—-]?(\d{2,6})$/i);
+  return match && match[1].toUpperCase() + "-" + String(Number(match[2])).padStart(3, "0");
+}
+
+async function works(base, q, code) {
+  const html = await read(base + "?" + new URLSearchParams({ q }));
+  const json = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  const page = JSON.parse(json).props.pageProps;
+  if (page.q !== q || !Array.isArray(page.works)) throw Error("Unexpected catalog");
+  const rows = [];
+  for (const work of page.works) {
+    const id = text(work?.work_id);
+    const prefix = text(work?.prefix);
+    const title = text(work?.title);
+    if (!title || !/^[\w-]{1,50}$/.test(prefix) || !/^[\w-]{2,64}$/.test(id)) continue;
+    if (code && dvdCode(id) !== code) continue;
+    // The catalog also lists stills and books. Use video releases only.
+    if (!Array.isArray(work.products) || !work.products.some((v) => v?.content_type === "video")) continue;
+    rows.push({ title, code: id, year: year(work.min_date), url: base + "/" + prefix + ":" + id });
+  }
+  return rows;
+}
+
+async function lookup(base, code) {
+  let data;
+  try {
+    data = JSON.parse(await read(base + "dvd_id=" + code + "/json"));
+  } catch (e) {
+    if (e.message === "HTTP 404") return [];
+    throw e;
+  }
+  const id = text(data.content_id);
+  const title = text(data.title);
+  if (!title || !/^[\w-]{2,80}$/.test(id)) throw Error("Unexpected release");
+  return [{ title, code, year: year(data.release_date), url: base + "id=" + id + "/" }];
+}
+
+const media = { film: "", game: "5", book: "9" };
+function nzLink(ratings, kind, title) {
+  const params = new URLSearchParams({ search: title, age_rating: ratings.decisionId });
+  if (media[kind]) params.set("medium", media[kind]);
+  return nz + params;
+}
+async function classifications(ratings, kind, q) {
+  const html = await read(nzLink(ratings, kind, q));
+  // The page also shows unfiltered featured titles. Only decision records
+  // with their own matching rating symbol and a matching approved format qualify.
+  const listing = html.split('data-listing=""')[1]?.split("</main>")[0];
+  if (!listing) throw Error("Missing decisions");
+  const rows = [];
+  for (const entry of listing.split("</table>").slice(0, -1)) {
+    if (entry.match(/\bsvg-sprite--rating_([A-Z0-9]+)\b/)?.[1] !== ratings.decision) continue;
+    const formats = plain(entry.match(/Approved formats:\s*<\/td>\s*<td>([\s\S]*?)<\/td>/i)?.[1]);
+    const title = plain(entry.match(/<h3\b[^>]*>([^<]*)<\/h3>/i)?.[1]);
+    const type = /\bBook\b/i.test(formats)
+      ? "book"
+      : /\bGames\b/i.test(formats)
+        ? "game"
+        : /\b(?:Blu-ray|DVD|VHS|DCP|35MM|16MM|70MM|Laser Disc|Digital Cinema Package)\b/i.test(formats)
+          ? "film"
+          : null;
+    if (!title || kind !== type) continue;
+    const date = entry.match(/<p class="small">\s*(\d{4})\b/)?.[1];
+    rows.push({ title, year: date, url: nzLink(ratings, kind, title), rating: ratings.decision });
+  }
+  return rows;
+}
+
+// Use PEGI's indexed age parameter and canonical encoding for multiword titles.
+const gameLink = (ratings, title) =>
+  pegi +
+  new URLSearchParams({ "age[0]": String(ratings.minimum), q: title }).toString().replaceAll("+", "%20");
+async function games(ratings, q) {
+  const html = await read(gameLink(ratings, q));
+  const results = html.split('class="results-count"')[1];
+  if (!results) throw Error("Missing games");
+  const rows = [];
+  for (const match of results.matchAll(/<article class="game">([\s\S]*?)<\/article>/g)) {
+    const content = match[1];
+    if (!content.includes('alt="age rating ' + ratings.minimum + '"')) continue;
+    const title = plain(content.match(/<h3>([^<]+)<\/h3>/)?.[1]);
+    if (title) rows.push({ title, rating: "PEGI " + ratings.minimum, url: gameLink(ratings, title) });
+  }
+  return rows;
+}
+
+async function books(ratings, q) {
+  const params = new URLSearchParams({ q, age_rating: String(ratings.minimum), count: "12" });
+  const data = JSON.parse(await read(kodansha + "/wp-json/kodansha/v1/search-series?" + params));
+  if (!data.success || !Array.isArray(data.data)) throw Error("Missing book results");
+  return data.data
+    .filter(
+      (v) => v?.age_rating?.rating === ratings.minimum && text(v.name) && /^[a-z0-9-]+$/.test(v.slug || ""),
+    )
+    .map((v) => ({
+      title: text(v.name),
+      rating: ratings.minimum + "+",
+      url: kodansha + "/series/" + v.slug + "/",
+    }));
+}
+
+const wiki = async (params, ms) =>
+  JSON.parse(await read(wikidata + "/w/api.php?" + new URLSearchParams({ ...params, format: "json" }), ms));
+// Use the English title only for an exact Chinese match of the right medium.
+// This step never handles studio titles or product codes.
+const descriptions = {
+  film: /\b(film|movie|television series)\b/i,
+  game: /\bvideo game\b/i,
+  book: /\b(book|manga|novel|comic)\b/i,
+};
+async function englishTitle(kind, q) {
+  if (!/\p{Script=Han}/u.test(q)) return q;
+  const data = await wiki(
+    { action: "wbsearchentities", language: "zh", uselang: "en", search: q, limit: 8 },
+    3500,
+  );
+  const hit = data.search.find(
+    (v) =>
+      descriptions[kind].test(v.description) &&
+      norm(text(v.match?.text)) === norm(q) &&
+      /^[A-Za-z0-9]/.test(text(v.label)),
+  );
+  return text(hit?.label) || q;
+}
+
+// Keep the configured medium and classification on the fallback page, too.
+async function wikiTitles(srsearch, title, rating) {
+  const { query } = await wiki({ action: "query", list: "search", srsearch, srlimit: 12, srprop: "" }, 4000);
+  const ids = query.search.map((v) => v.title).filter((id) => /^Q\d+$/.test(id));
+  if (!ids.length) return [];
+  const { entities } = await wiki(
+    {
+      action: "wbgetentities",
+      ids: ids.join("|"),
+      props: "labels",
+      languages: "en|mul|zh-hans|zh|ja",
+    },
+    4000,
+  );
+  const rows = [];
+  for (const id of ids) {
+    const labels = Object.values(entities[id]?.labels || {}).map((label) => text(label.value));
+    const match = labels.find((s) => norm(s).includes(norm(title)));
+    if (match) rows.push({ title: match, rating, url: wikidata + "/wiki/" + id });
+  }
+  return rows;
+}
+
+export async function restrictedSearch(profile, kind, raw) {
+  let q = searchTerm(raw);
+  if (!q) return;
+  const { ratings, filters, sources: providers } = profile;
+  const sources = [];
+  const code = kind === "video" && dvdCode(q);
+  if (kind === "video") {
+    const { works: catalog, release } = providers;
+    const url = catalog.url + "?" + new URLSearchParams({ q: code || q });
+    sources.push([catalog.name, url, works(catalog.url, code || q, code)]);
+    if (code) sources.push([release.name, new URL("/", release.url).href, lookup(release.url, code)]);
+  } else if (typeof kind === "string" && Object.hasOwn(media, kind)) {
+    q = await englishTitle(kind, q).catch(() => q);
+    sources.push(["NZ Classification Office", nzLink(ratings, kind, q), classifications(ratings, kind, q)]);
+    if (kind === "game") sources.push(["PEGI", gameLink(ratings, q), games(ratings, q)]);
+    if (kind === "book") {
+      const url = kodansha + "/search/?" + new URLSearchParams({ q, age_rating: String(ratings.minimum) });
+      sources.push(["Kodansha", url, books(ratings, q)]);
+    }
+  } else if (!["image", "photo", "doujin", "magnet", "drive"].includes(kind)) return;
+  const sites = addCatalogs(profile, sources, kind, q, code);
+  if (!code && filters[kind]) {
+    const { type, filter, rating } = filters[kind];
+    const title = q.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const search = "haswbstatement:P31=" + type + " haswbstatement:" + filter + ' "' + title + '"';
+    const url = wikidata + "/wiki/Special:Search?" + new URLSearchParams({ search });
+    sources.push(["Wikidata", url, wikiTitles(search, title, rating)]);
+  }
+
+  const found = new Map();
+  const unavailable = [];
+  const shared = new Map();
+  const results = await Promise.allSettled(sources.map(([, , response]) => response));
+  for (const [index, [source, fallback]] of sources.entries()) {
+    const result = results[index];
+    if (result.status === "rejected") {
+      // Do not return upstream response bodies, request URLs or raw exceptions.
+      const reason = result.reason;
+      const error =
+        reason?.name === "TimeoutError" ? "超时" : reason?.message?.match(/^HTTP \d{3}$/)?.[0] || "请求失败";
+      unavailable.push({ source, url: fallback, error });
+      continue;
+    }
+    for (const { url, rating, drive, ...row } of result.value) {
+      const shareId = drive && identity({ url, type: drive });
+      const previous = shared.get(shareId);
+      if (previous) {
+        // The same public share may be posted again with its access code.
+        if (!new URL(previous.url).search && new URL(url).search) Object.assign(previous, { url, source });
+        continue;
+      }
+      const key = row.infoHash || norm(row.code || row.title);
+      if (!key || (row.infoHash && found.has(key))) continue;
+      if (!found.has(key)) found.set(key, { ...row, links: [] });
+      const item = found.get(key);
+      if (item.links.some((link) => link.url === url)) continue;
+      const link = { source, rating, url, ...(drive && { drive }) };
+      if (drive) shared.set(shareId, link);
+      item.links.push(link);
+    }
+  }
+  const items = [...found.values()];
+  const key = norm(q);
+  const exact = (item) => norm(item.code || item.title) === key;
+  items.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+  return {
+    items: items.slice(0, 30),
+    unavailable,
+    failed: unavailable.length === sources.length,
+    ...(sites.length && { sites }),
+  };
+}

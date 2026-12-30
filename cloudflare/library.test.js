@@ -1,4 +1,5 @@
 import test from "node:test";
+import sample from "../testdata/catalog.example.json" with { type: "json" };
 import assert from "node:assert/strict";
 import worker from "./worker.js";
 import { database, sqlite } from "./test-db.js";
@@ -8,6 +9,7 @@ import { readFileSync } from "node:fs";
 
 const origin = "https://sourcescout.example";
 const config = {
+  CATALOG_PROFILE: JSON.stringify(sample),
   SUPABASE_URL: "https://example.supabase.co",
   SUPABASE_PUBLISHABLE_KEY: "sb_publishable_local",
   SUPABASE_PROVIDERS: "email,github,google",
@@ -68,8 +70,110 @@ const dbTest = (name, fn) =>
       });
     });
     for (const user of [owner, guest]) await api("auth/exchange", { access_token: user }, 200, user);
-    return fn(api, DB, cookies);
+    return fn(api, DB, cookies, t);
   });
+
+dbTest(
+  "restricted search requires a separate confirmation for this active session",
+  async (api, db, cookies, t) => {
+    const open = "restricted/open";
+    const confirm = "restricted/confirm";
+    const search = "restricted/search";
+    const { entry } = sample;
+    const yes = { entry, confirmed: true };
+    const query = { entry, kind: "video", q: "Private lookup" };
+    const { user } = await api("auth/session");
+    const account = { "X-Account": user.id };
+    const other = { "X-Account": (await api("auth/session", null, 200, guest)).user.id };
+    await api(open, null, 405);
+    await api(open, { entry }, 401, null);
+    await api(open, { entry }, 409);
+    await api(open, { entry: "other+" }, 404, owner, account);
+    const disabled = client({ ...config, DB: db, CATALOG_PROFILE: undefined }, cookies);
+    await disabled(open, { entry }, 404, owner, account);
+    await disabled(confirm, yes, 404, owner, account);
+    assert.deepEqual(await api(open, { entry }, 200, owner, account), {
+      title: sample.title,
+      accept: sample.accept,
+    });
+    await api(confirm, null, 405);
+    await api(search, null, 405);
+    await api(confirm, yes, 401, null);
+    await api(search, query, 401, null);
+    await api(confirm, yes, 409);
+    await api(confirm, yes, 409, owner, other);
+    await api(confirm, yes, 403, owner, { ...account, origin: "https://another.example" });
+    for (const confirmed of [false, "true", 1, undefined])
+      await api(confirm, { entry, confirmed }, 403, owner, account);
+    await api(search, { ...query, ...yes }, 403, owner, account);
+    for (const kind of ["image", "photo", "doujin", "magnet", "drive"]) {
+      const body = { ...query, kind };
+      await api(search, body, 401, null);
+      await api(search, body, 403, owner, account);
+    }
+    const { grant, lifetime } = await api(confirm, yes, 200, owner, account);
+    assert.equal(lifetime, 1800);
+    assert.ok(!JSON.stringify(await api("auth/session")).includes(grant.signature));
+    const body = { ...query, grant };
+    const updated = client(
+      { ...config, DB: db, CATALOG_PROFILE: JSON.stringify({ ...sample, accept: ["继续", "Continue"] }) },
+      cookies,
+    );
+    await updated(search, body, 403, owner, account);
+    await api(search, { ...body, entry: "other+" }, 404, owner, account);
+    await api(search, body, 403, guest, other);
+    await api("auth/exchange", { access_token: owner }, 200, "second");
+    await api(search, body, 403, "second", account);
+    await api(search, { ...query, grant: { ...grant, expires: grant.expires + 1 } }, 403, owner, account);
+    await api(search, body, 403, owner, { ...account, origin: "" });
+    await api(search, body, 400, owner, { ...account, "content-type": "text/plain" });
+    await api(search + "?q=private", body, 400, owner, account);
+    await api(search, { ...body, q: "x".repeat(3000) }, 400, owner, account);
+    const limited = client(
+      { ...config, DB: db, SEARCHES: { limit: async () => ({ success: false }) } },
+      cookies,
+    );
+    await limited(search, body, 429, owner, account);
+    const upstream = t.mock.method(globalThis, "fetch", async (url) =>
+      new URL(url).host === "www.wikidata.org"
+        ? Response.json({ query: { search: [] } })
+        : new Response(
+            '<script id="__NEXT_DATA__">' +
+              JSON.stringify({
+                props: {
+                  pageProps: {
+                    q: query.q,
+                    works: [
+                      {
+                        work_id: "DEMO-001",
+                        title: "Private match",
+                        prefix: "example",
+                        products: [{ content_type: "video" }],
+                      },
+                    ],
+                  },
+                },
+              }) +
+              "</script>",
+          ),
+    );
+    const result = await api(search, body, 200, owner, { ...account, "X-SourceScout": "web" });
+    assert.equal(result.items[0].title, "Private match");
+    for (const table of ["heat", "cache", "resources", "evidence", "queue", "collections"])
+      assert.equal((await db.prepare("SELECT count(*) n FROM " + table).first()).n, 0);
+    const time = t.mock.method(Date, "now", () => grant.expires * 1000);
+    await api(search, body, 403, owner, account);
+    time.mock.restore();
+    const before = cookies[owner];
+    await api("auth/logout", {});
+    await api(search, body, 401, owner, { ...account, cookie: before });
+    assert.deepEqual(upstream.mock.calls.map((call) => new URL(call.arguments[0]).hostname).sort(), [
+      "studio.example",
+      "works.example",
+      "www.wikidata.org",
+    ]);
+  },
+);
 
 dbTest("private drafts and releases are separate, revocable and owner-scoped", async (api, db) => {
   const row = await api("library/save", { draft }, 201);

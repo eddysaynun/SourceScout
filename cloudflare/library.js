@@ -1,5 +1,7 @@
 import { withAvatar, maxAvatar } from "./avatars.js";
-import { settings, auth, currentUser } from "./auth.js";
+import { settings, auth, currentUser, confirmCatalog, confirmedCatalog } from "./auth.js";
+import { catalogProfile } from "./catalog-profile.js";
+import { restrictedSearch } from "./restricted.js";
 import { categories, collection, maxBytes, snapshot } from "../web/collection.js";
 import { now } from "./common.js";
 
@@ -246,15 +248,22 @@ async function handle(req, env) {
   const url = new URL(req.url);
   const path = url.pathname;
   const reading = req.method === "GET";
+  const restricted =
+    path === "/api/restricted/open" ||
+    path === "/api/restricted/confirm" ||
+    path === "/api/restricted/search";
   if (!reading && req.method !== "POST") return error(405, "请求方式无效。");
+  if (restricted && reading) return error(405, "请求方式无效。");
   if ((!reading || req.headers.has("origin")) && req.headers.get("origin") !== url.origin)
     return error(403, "请求来源无效。");
   const limiter =
-    reading || path === "/api/topics"
+    reading || path === "/api/topics" || path === "/api/restricted/open"
       ? env.POLLS
       : path === "/api/auth/exchange"
         ? env.LOGINS
-        : env.LIBRARY_WRITES;
+        : path === "/api/restricted/search"
+          ? env.SEARCHES
+          : env.LIBRARY_WRITES;
   if (limiter && !(await limiter.limit({ key: req.headers.get("cf-connecting-ip") || "local" })).success)
     return error(429, "操作频繁，请稍后再试。");
   const db = env.DB;
@@ -293,8 +302,23 @@ async function handle(req, env) {
   const user = await currentUser(req, db, config);
   if (!user) return error(401, "请先登录。");
   const owner = user.id;
-  if (req.headers.get("X-Account") && req.headers.get("X-Account") !== owner)
+  if ((restricted || req.headers.get("X-Account")) && req.headers.get("X-Account") !== owner)
     return error(409, "已切换账号，请刷新页面。");
+  if (restricted) {
+    const data = await input(req, 2048).catch(() => null);
+    if (!data || typeof data !== "object" || Array.isArray(data) || url.search)
+      return error(400, "请求无效。");
+    const profile = catalogProfile(env.CATALOG_PROFILE);
+    if (!profile || data.entry !== profile.entry) return error(404, "页面不存在。");
+    if (path === "/api/restricted/open") return reply({ title: profile.title, accept: profile.accept });
+    if (path === "/api/restricted/confirm") {
+      if (data.confirmed !== true) return error(403, "请先确认访问条件。");
+      return reply({ ...(await confirmCatalog(req, profile)), video: profile.video });
+    }
+    if (!(await confirmedCatalog(req, profile, data.grant))) return error(403, "请先确认访问条件。");
+    const result = await restrictedSearch(profile, data.kind, data.q);
+    return result ? reply(result) : error(400, "请填写作品名或编号，不要输入链接。");
+  }
   if (reading && path === "/api/library/marks") {
     // Aggregate per collection to avoid thousands of rows or one large D1 cell.
     // Search results don't need the user's titles, notes, tags or drafts.

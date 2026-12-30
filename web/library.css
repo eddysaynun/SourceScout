@@ -953,3 +953,123 @@ body:has(#editor[open]) {
     outline-offset: 0;
   }
 }
+
+.restricted h1 {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.restricted h1 svg,
+.restricted .shelfEmpty > svg {
+  color: var(--blue);
+}
+.restricted > .inline:first-child {
+  justify-content: space-between;
+}
+.restricted {
+  container-type: inline-size;
+}
+.restrictedKinds {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 24px 0 16px;
+}
+.restrictedKinds .btn[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--tint);
+  font-weight: 620;
+}
+.restrictedKinds .btn {
+  padding-inline: 11px;
+}
+.restrictedSites {
+  gap: 0 18px;
+  color: var(--soft);
+  font-size: 0.875rem;
+}
+.restrictedSites:not(:empty) {
+  padding-top: 14px;
+}
+#workspace .restricted .bar input {
+  flex: 1;
+  height: 100%;
+  padding: 0 4px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 1rem;
+}
+.restrictedStatus {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  justify-content: space-between;
+  color: var(--soft);
+  font-size: 0.875rem;
+}
+.restrictedStatus:not(:empty) {
+  padding: 16px 0 12px;
+}
+#workspace .restrictedStatus select {
+  width: auto;
+  max-width: 100%;
+}
+.restrictedStatus span {
+  color: var(--amber);
+}
+.restrictedList article {
+  border-top: 1px solid var(--line);
+  padding: 18px 0;
+}
+.restrictedList h2 {
+  font-size: 1rem;
+  font-weight: 570;
+}
+.restrictedList small {
+  color: var(--soft);
+}
+.restrictedList .inline {
+  margin-top: 5px;
+  gap: 0 20px;
+}
+#workspace .restricted a,
+.restrictedList .linkButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--blue);
+  font-size: 0.875rem;
+  min-height: 34px;
+}
+.restricted a:hover {
+  text-decoration: underline;
+}
+@container (max-width: 740px) {
+  .restrictedKinds {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 14px 0;
+    gap: 0 4px;
+  }
+  .restrictedKinds .btn {
+    min-height: 44px;
+    padding-inline: 2px;
+    font-size: 0.8125rem;
+  }
+}
+@media (max-width: 650px) {
+  .restricted .bar .submit {
+    padding-inline: 13px;
+  }
+  #workspace .restricted a,
+  .restricted .linkButton {
+    min-height: 44px;
+  }
+}

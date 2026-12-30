@@ -1,0 +1,313 @@
+import { t, count, english } from "./i18n.js";
+import { $, el, icon } from "./ui.js";
+import { button } from "./forms.js";
+import { channelNames } from "./picks.js";
+import { request, user } from "./library-entry.js";
+import { maxTitleLength, searchTerm } from "./restricted-query.js";
+
+const categories = {
+  video: ["视频", "片名或编号"],
+  image: ["图片", "图名或作者"],
+  photo: ["写真", "写真集或摄影师"],
+  doujin: ["同人", "作品名或作者"],
+  film: ["影视", "电影或剧集名"],
+  game: ["游戏", "游戏名称"],
+  book: ["图书", "书名"],
+  magnet: ["磁力", "文件名或编号"],
+  drive: ["网盘", "资源名或编号"],
+};
+
+const driveName = (key) => t(channelNames.get(key) || key);
+
+function sourceLink({ source, url, rating, error, drive }) {
+  const label = drive
+    ? driveName(drive)
+    : rating?.startsWith(source + " ")
+      ? rating
+      : [source, rating].filter(Boolean).join(" · ");
+  const link = el("a", label);
+  if (error) link.title = source + " · " + t(error);
+  if (drive) link.title = source;
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer nofollow";
+  link.append(icon("open", 15));
+  return link;
+}
+
+function magnetButton(hash) {
+  const value = "magnet:?xt=urn:btih:" + hash;
+  const copy = button(
+    t("复制磁力链接"),
+    async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        copy.replaceChildren(icon("check", 15), t("链接已复制"));
+      } catch {
+        if (!copy.isConnected) return;
+        const field = el("input");
+        field.readOnly = true;
+        field.autocomplete = "off";
+        field.setAttribute("aria-label", t("复制磁力链接"));
+        field.value = value;
+        copy.replaceWith(field);
+        field.select();
+      }
+    },
+    "linkButton inline",
+    "copy",
+  );
+  return copy;
+}
+
+// All state belongs to this visit. The regular search form, recommendations,
+// bookmarks and saved searches never see this input or these results.
+export function mount(root, signal) {
+  const entry = location.hash.slice(1);
+  const localized = (labels) => labels[english ? 1 : 0];
+  let notice, videoLabel, grant, timer, expiresAt, pending, result, message;
+  let kind = "video";
+  let drive = "";
+  const panel = el("section", "", "publicReader restricted");
+  const form = el("form");
+  form.setAttribute("role", "search");
+  form.autocomplete = "off";
+  const input = el("input");
+  input.type = "search";
+  input.maxLength = maxTitleLength;
+  input.required = true;
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.setAttribute("autocorrect", "off");
+  const submit = button("", null, "submit");
+  submit.type = "submit";
+  const bar = el("div", "", "bar");
+  bar.append(icon("search", 22), input, submit);
+  const choices = el("div", "", "restrictedKinds");
+  choices.setAttribute("role", "group");
+  const status = el("p", "", "restrictedStatus");
+  status.setAttribute("role", "status");
+  const sites = el("div", "", "inline restrictedSites");
+  const list = el("div", "", "restrictedList");
+  form.append(choices, bar);
+
+  function clear(resetInput = true) {
+    pending?.abort();
+    pending = result = message = null;
+    drive = "";
+    if (resetInput) input.value = "";
+    input.setCustomValidity("");
+    list.replaceChildren();
+    sites.replaceChildren();
+    status.textContent = "";
+  }
+
+  function lock() {
+    clearTimeout(timer);
+    clear();
+    grant = videoLabel = null;
+    kind = "video";
+    panel.replaceChildren();
+    if (signal.aborted) root.replaceChildren();
+    else draw();
+  }
+
+  function open() {
+    notice = null;
+    lock();
+    if (user && !signal.aborted) run("open", {});
+  }
+
+  function leave() {
+    lock();
+    location.replace("#search");
+  }
+
+  async function run(action, body) {
+    if (pending || !user) return;
+    const task = new AbortController();
+    pending = task;
+    drive = "";
+    message = result = null;
+    if (grant) showResults();
+    else draw();
+    try {
+      const data = await request("restricted/" + action, { entry, ...body }, user.id, task.signal);
+      if (task.signal.aborted) return;
+      if (action === "open") notice = data;
+      else if (action === "confirm") {
+        videoLabel = data.video;
+        grant = data.grant;
+        expiresAt = Date.now() + data.lifetime * 1000;
+        timer = setTimeout(lock, data.lifetime * 1000);
+      } else result = data;
+    } catch (error) {
+      if (task.signal.aborted) return;
+      if (error.status === 404) return leave();
+      if (error.status === 403 && action === "search") return lock();
+      if (error.status === 409) return location.reload();
+      message = error.message;
+    } finally {
+      if (!task.signal.aborted) {
+        pending = null;
+        if (action !== "search") draw();
+        else showResults();
+      }
+    }
+  }
+
+  function showResults() {
+    submit.textContent = t(pending ? "停止" : "搜索");
+    list.replaceChildren();
+    sites.replaceChildren();
+    status.textContent = pending ? t("搜索中…") : t(message || "");
+    if (!result) return;
+    const { unavailable, failed } = result;
+    const items = drive
+      ? result.items.filter((item) => item.links.some((link) => link.drive === drive))
+      : result.items;
+    if (result.sites?.length) {
+      sites.append(t("在其他站点搜索"), ...result.sites.map(sourceLink));
+    }
+    status.textContent = items.length
+      ? count(items.length, " 条")
+      : t(
+          failed
+            ? "所有来源查询失败，请稍后重试。"
+            : unavailable.length
+              ? "部分来源查询失败，暂未找到结果。"
+              : "没有匹配的资源",
+        );
+    if (items.length && (kind === "magnet" || kind === "drive")) status.append(" · " + t("未检测"));
+    if (kind === "drive") {
+      const drives = new Set(
+        result.items.flatMap((item) => item.links.map((link) => link.drive)).filter(Boolean),
+      );
+      if (drives.size > 1) {
+        const picker = el("select");
+        picker.setAttribute("aria-label", t("筛选网盘"));
+        picker.append(new Option(t("全部网盘"), ""));
+        for (const key of drives) picker.append(new Option(driveName(key), key));
+        picker.value = drive;
+        picker.onchange = () => {
+          drive = picker.value;
+          showResults();
+          status.querySelector("select").focus({ preventScroll: true });
+        };
+        status.append(picker);
+      }
+    }
+    if (unavailable.length) {
+      const fallback = el("span", t("来源异常，前往原站"), "inline");
+      fallback.append(...unavailable.map(sourceLink));
+      status.append(fallback);
+    }
+    for (const item of items) {
+      const row = el("article");
+      const info = el("div");
+      info.append(el("h2", item.title));
+      const details = [item.code, item.author, item.year, item.size].filter(Boolean);
+      if (details.length) info.append(el("small", details.join(" · ")));
+      const links = el("div", "", "inline");
+      if (kind === "magnet" && /^[a-f0-9]{40}$/.test(item.infoHash))
+        links.append(magnetButton(item.infoHash));
+      links.append(...item.links.filter((link) => !drive || link.drive === drive).map(sourceLink));
+      row.append(info, links);
+      list.append(row);
+    }
+  }
+
+  function select(next) {
+    // Reuse a title when looking for its files. Submission stays explicit.
+    if (kind !== next) clear(next !== "magnet" && next !== "drive");
+    kind = next;
+    for (const b of choices.children) b.setAttribute("aria-pressed", String(b.dataset.kind === kind));
+    input.placeholder = t(categories[kind][1]);
+    input.setAttribute("aria-label", input.placeholder);
+    showResults();
+  }
+
+  function draw() {
+    panel.replaceChildren();
+    if (!grant) {
+      const gate = el("div", "", "shelfEmpty");
+      const heading = !user
+        ? t("登录后继续")
+        : notice
+          ? localized(notice.title)
+          : t(pending ? "正在打开…" : "加载失败，请重试。");
+      const title = el("h1", heading);
+      const actions = el("div", "", "inline");
+      const enter = button(
+        !user ? t("登录或注册") : notice ? localized(notice.accept) : t("重试"),
+        () => {
+          if (!user) $("account").click();
+          else if (notice) run("confirm", { confirmed: true });
+          else open();
+        },
+        "btn primary",
+      );
+      enter.disabled = !!pending;
+      actions.append(button(t("返回搜索"), leave));
+      if (notice || !pending) actions.append(enter);
+      gate.append(icon("lock", 34), title);
+      if (notice) gate.append(el("p", t("搜索词会发送到对应的站外目录，不参与本站热榜和推荐。")));
+      status.textContent = t(message || "");
+      gate.append(actions, status);
+      panel.append(gate);
+      return;
+    }
+    const heading = el("div", "", "inline");
+    const title = el("h1", localized(notice.title));
+    title.prepend(icon("lock", 20));
+    heading.append(title, button(t("退出"), leave, "linkButton"));
+    choices.setAttribute("aria-label", t("资源类别"));
+    choices.replaceChildren(
+      ...Object.entries(categories).map(([key, [label]]) => {
+        const b = button(key === "video" ? localized(videoLabel) : t(label), () => select(key), "btn plain");
+        b.dataset.kind = key;
+        return b;
+      }),
+    );
+    panel.append(heading, form, sites, status, list);
+    select(kind);
+    if (matchMedia("(pointer:fine)").matches) input.focus({ preventScroll: true });
+  }
+
+  input.oninput = () => {
+    input.setCustomValidity("");
+    if (pending || result || message) {
+      clear(false);
+      showResults();
+    }
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (pending) {
+      pending.abort();
+      pending = null;
+      message = "已停止";
+      return showResults();
+    }
+    const q = searchTerm(input.value);
+    if (!q) {
+      input.setCustomValidity(t("请填写作品名或编号，不要输入链接。"));
+      return input.reportValidity();
+    }
+    if (matchMedia("(pointer:coarse)").matches) input.blur();
+    run("search", { kind, q, grant });
+  };
+  document.addEventListener("accountchange", open, { signal });
+  document.addEventListener("languagechange", draw, { signal });
+  // A suspended background tab may not run its expiration timer on time.
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (grant && Date.now() >= expiresAt) lock();
+    },
+    { signal },
+  );
+  signal.addEventListener("abort", lock, { once: true });
+  root.replaceChildren(panel);
+  open();
+}
